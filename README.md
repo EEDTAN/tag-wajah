@@ -44,6 +44,8 @@ Kalau nanti kamu menambah foto baru ke folder yang sama dan memindai ulang, waja
 
 **Tidak ada orang yang dilewati.** Wajah miring, menunduk, terpotong di tepi foto, atau buram tetap masuk. Wajah yang hanya muncul sekali tetap dapat kartu sendiri. Orang yang wajahnya tidak terlihat sama sekali, misalnya membelakangi kamera, dikenali dari badannya. Kartunya bertulisan "wajahnya tidak terlihat", dan kamu yang memberi nama.
 
+**Lewati wajah yang tidak perlu dinamai.** Klik tombol **X** di pojok kartu "Siapa ini?", dan kartu itu hilang dari daftar. Kartunya muncul lagi setelah aplikasi ditutup atau folder dipindai ulang, jadi tidak ada yang hilang selamanya.
+
 **Tambah nama sendiri.** Kalau masih ada orang yang terlewat, buka fotonya lalu klik **Tambah nama** di pojok kanan bawah. Pilih namanya atau ketik nama baru. Saringan **Foto tanpa nama** di halaman utama menampilkan semua foto yang belum ada namanya, jadi mudah dicek satu per satu.
 
 ![Tambah nama sendiri](docs/tambah.png)

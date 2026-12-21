@@ -439,6 +439,15 @@ pub struct App {
     versi: u64,
     ringkas: Option<(u64, Ringkas)>,
     demo: Option<Demo>,
+    /// kelompok tanpa nama yang disembunyikan lewat tombol X; tidak disimpan, kosong lagi setelah memindai
+    sembunyi: HashSet<usize>,
+}
+
+/// Yang diminta lewat kartu orang.
+enum AksiKartu {
+    Buka,
+    Nama(String),
+    Sembunyi,
 }
 
 struct Demo {
@@ -468,6 +477,7 @@ impl App {
             versi: 0,
             ringkas: None,
             demo: None,
+            sembunyi: HashSet::new(),
         };
         if let Ok(d) = std::env::var("TW_DEMO") {
             app.muat_demo(&PathBuf::from(d));
@@ -512,7 +522,8 @@ impl App {
 
     fn ringkas(&mut self) -> &Ringkas {
         if self.ringkas.as_ref().is_none_or(|(v, _)| *v != self.versi) {
-            let orang = self.album.orang(MIN_WAJAH);
+            let mut orang = self.album.orang(MIN_WAJAH);
+            orang.retain(|o| !matches!(o.siapa, Siapa::Kelompok(k) if self.sembunyi.contains(&k)));
             let rencana = self.album.rencana_tag();
             let mut tertunda_nama: HashMap<String, usize> = HashMap::new();
             for (_, nama, dulu) in &rencana {
@@ -582,6 +593,7 @@ impl App {
                     self.cache = Some(cache);
                     self.pemuat.kosongkan();
                     self.isian.clear();
+                    self.sembunyi.clear();
                     self.halaman = Halaman::Orang;
                     self.proses = None;
                     self.rx_pindai = None;
@@ -717,7 +729,7 @@ impl App {
         self.versi += 1;
     }
 
-    /// TW_HALAMAN=beranda|cari|detail, TW_CARI, TW_DETAIL, TW_LIHAT, TW_MENU, TW_SARING, TW_PROSES, TW_TOAST.
+    /// TW_HALAMAN=beranda|cari|detail, TW_CARI, TW_DETAIL, TW_LIHAT, TW_MENU, TW_SARING, TW_PROSES, TW_TOAST, TW_SEMBUNYI=<kelompok,…>.
     fn terapkan_hook(&mut self) {
         let v = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
         match v("TW_HALAMAN").as_deref() {
@@ -748,6 +760,10 @@ impl App {
         }
         if let Some(n) = v("TW_PROSES").and_then(|s| s.parse().ok()) {
             self.proses = Some(Proses { judul: "Membaca wajah di foto…".into(), n, total: 1292, unduh: None });
+        }
+        if let Some(t) = v("TW_SEMBUNYI") {
+            self.sembunyi.extend(t.split(',').filter_map(|k| k.parse::<usize>().ok()));
+            self.versi += 1;
         }
         if let Some(t) = v("TW_TOAST") {
             self.toast = Some((t, 0.0));
@@ -958,7 +974,7 @@ impl App {
             ui.painter().text(area.center_top() + vec2(0.0, 80.0), Align2::CENTER_CENTER, teks, huruf(16.0, 0), TEKS2);
             return;
         }
-        let mut aksi: Option<(usize, Option<String>)> = None; // (indeks orang, nama baru) atau buka detail
+        let mut aksi: Option<(usize, AksiKartu)> = None;
         di(ui, area, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).id_salt("orang").show(ui, |ui| {
                 let jarak = 18.0;
@@ -980,10 +996,15 @@ impl App {
                 }
             });
         });
-        if let Some((i, nama)) = aksi {
+        if let Some((i, a)) = aksi {
             let siapa = self.ringkas().orang[i].siapa.clone();
-            match (nama, siapa) {
-                (Some(n), Siapa::Kelompok(k)) => {
+            match (a, siapa) {
+                (AksiKartu::Sembunyi, Siapa::Kelompok(k)) => {
+                    // ponytail: tidak lewat berubah() karena tidak ada yang perlu disimpan
+                    self.sembunyi.insert(k);
+                    self.versi += 1;
+                }
+                (AksiKartu::Nama(n), Siapa::Kelompok(k)) => {
                     self.album.beri_nama_kelompok(k, &n);
                     self.isian.remove(&k);
                     self.berubah();
@@ -993,8 +1014,8 @@ impl App {
         }
     }
 
-    /// Kartu satu orang. Some(None) = buka detail, Some(Some(nama)) = beri nama.
-    fn kartu_orang(&mut self, ui: &mut Ui, i: usize, ukuran: egui::Vec2) -> Option<Option<String>> {
+    /// Kartu satu orang.
+    fn kartu_orang(&mut self, ui: &mut Ui, i: usize, ukuran: egui::Vec2) -> Option<AksiKartu> {
         let (r, resp) = ui.allocate_exact_size(ukuran, Sense::click());
         if !ui.is_rect_visible(r) {
             return None;
@@ -1052,12 +1073,24 @@ impl App {
                 p.circle_filled(bulat.center(), 20.0, if ada { MARUN } else { PINK_TUA });
                 ikon(&p, bulat.center(), 14.0, Ikon::Centang, if ada { PEACH } else { Color32::WHITE });
                 if (enter || tb.clicked()) && ada {
-                    hasil = Some(Some(isian.clone()));
+                    hasil = Some(AksiKartu::Nama(isian.clone()));
                 }
             }
         }
+        // tombol X: sembunyikan kartu tanpa nama selama aplikasi terbuka
+        if matches!(siapa, Siapa::Kelompok(_)) {
+            let x = Rect::from_center_size(pos2(r.right() - 30.0, r.top() + 30.0), vec2(40.0, 40.0));
+            let xr = ui.interact(x, id.with("x"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Lewati, tidak usah dinamai");
+            let xh = ui.ctx().animate_bool(xr.id, xr.hovered());
+            p.circle_filled(x.center(), 19.0, Color32::WHITE.lerp_to_gamma(MARUN, xh));
+            p.circle_stroke(x.center(), 19.0, Stroke::new(1.0, PINK_TUA));
+            ikon(&p, x.center(), 13.0, Ikon::Silang, TEKS.lerp_to_gamma(Color32::WHITE, xh));
+            if xr.clicked() {
+                hasil = Some(AksiKartu::Sembunyi);
+            }
+        }
         if hasil.is_none() && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            hasil = Some(None);
+            hasil = Some(AksiKartu::Buka);
         }
         hasil
     }
