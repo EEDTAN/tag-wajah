@@ -2195,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "tag-wajah"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "bincode",
  "eframe",

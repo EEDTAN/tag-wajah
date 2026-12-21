@@ -21,6 +21,7 @@ pub const MIN_LEBAR: f32 = 40.0; // lebar wajah minimum untuk dikelompokkan (fot
 pub const MIN_TINGGI_ORANG: f32 = 0.2;
 pub const AMBANG: f32 = 0.45; // kemiripan minimum untuk orang yang sama
 pub const AMBANG_GABUNG: f32 = 0.42; // tahap 2: kelompok digabung kalau 3 pasang wajah terbaiknya rata-rata semirip ini
+pub const AMBANG_KECIL: f32 = 0.55; // wajah kecil: lebih mudah salah, jadi harus lebih mirip untuk digabung
 pub const KUALITAS_GABUNG: f32 = 0.72; // hanya wajah yang jelas (skor deteksi) yang dipakai untuk menggabung kelompok
 pub const AMBANG_KENAL: f32 = 0.50; // kemiripan minimum untuk mengisi nama otomatis
 
@@ -156,6 +157,7 @@ fn mirip(cent: &[f32], emb: &[f32]) -> f32 {
 pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
     let mut kelompok: Vec<(Vec<f32>, Vec<(usize, usize)>)> = vec![];
     let mut jangkar: Vec<Vec<Vec<f32>>> = vec![]; // wajah jelas per kelompok, untuk tahap penggabungan
+    let mut kecil: Vec<(usize, usize, Vec<f32>)> = vec![]; // wajah kecil/kurang jelas, dikelompokkan di tahap 3
     let mut foto = vec![];
     for p in daftar {
         let fi = foto.len();
@@ -163,11 +165,16 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
         if let Some(c) = cache.get(&p.to_string_lossy().to_string()) {
             for (wi, w) in c.wajah.iter().enumerate() {
                 let badan = w.emb.is_empty();
-                if badan || w.skor < MIN_SKOR || w.bbox[2] - w.bbox[0] < MIN_LEBAR {
+                if badan {
                     // tetap ditampilkan sebagai kartu sendiri, supaya bisa diberi nama
                     kelompok.push((vec![], vec![(fi, wi)]));
                     jangkar.push(vec![]);
                     wajah.push(WajahFoto { bbox: w.bbox, kel: Some(kelompok.len() - 1), badan });
+                    continue;
+                }
+                if w.skor < MIN_SKOR || w.bbox[2] - w.bbox[0] < MIN_LEBAR {
+                    kecil.push((fi, wi, w.emb.iter().map(|v| v.to_f32()).collect()));
+                    wajah.push(WajahFoto { bbox: w.bbox, kel: None, badan: false });
                     continue;
                 }
                 let emb: Vec<f32> = w.emb.iter().map(|v| v.to_f32()).collect();
@@ -204,24 +211,85 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
         foto.push(Foto { path: p.clone(), wajah });
     }
     // tahap 2: gabungkan kelompok yang ternyata orang yang sama (misalnya wajah menoleh/gelap yang membuat kartu baru)
-    let induk = gabungkan(&mut kelompok, &mut jangkar);
+    let induk = gabungkan(&mut kelompok, &mut jangkar, AMBANG_GABUNG);
     for f in &mut foto {
         for w in &mut f.wajah {
             w.kel = w.kel.map(|k| induk[k]);
         }
     }
     let mut pakai = vec![usize::MAX; kelompok.len()];
-    let mut sisa = vec![];
-    for (i, k) in kelompok.into_iter().enumerate() {
+    let (mut sisa, mut sisa_jangkar) = (vec![], vec![]);
+    for (i, (k, j)) in kelompok.into_iter().zip(jangkar).enumerate() {
         if !k.1.is_empty() {
             pakai[i] = sisa.len();
             sisa.push(k);
+            sisa_jangkar.push(j);
         }
     }
-    let kelompok = sisa;
+    let mut kelompok = sisa;
+    let jangkar = sisa_jangkar;
     for f in &mut foto {
         for w in &mut f.wajah {
             w.kel = w.kel.map(|k| pakai[k]);
+        }
+    }
+    // tahap 3: wajah kecil masuk ke kartu orang yang cocok; yang tidak cocok dikelompokkan sesama wajah kecil.
+    // Kelompok yang kebanyakan wajahnya tidak jelas (menoleh, dari belakang, bukan wajah) tidak boleh menarik wajah kecil.
+    {
+        use rayon::prelude::*;
+        let tujuan: Vec<Option<usize>> = kecil
+            .par_iter()
+            .map(|(_, _, e)| {
+                let satu = [e.clone()];
+                kelompok
+                    .iter()
+                    .zip(&jangkar)
+                    .enumerate()
+                    .filter(|(_, (k, j))| !j.is_empty() && j.len() * 2 >= k.1.len())
+                    .map(|(i, (_, j))| (i, kemiripan_kelompok(&satu, j)))
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .filter(|&(_, s)| s >= AMBANG_KECIL)
+                    .map(|(i, _)| i)
+            })
+            .collect();
+        let mut kel_kecil: Vec<(Vec<f32>, Vec<(usize, usize)>)> = vec![];
+        let mut jangkar_kecil: Vec<Vec<Vec<f32>>> = vec![];
+        for ((fi, wi, e), t) in kecil.into_iter().zip(tujuan) {
+            if let Some(k) = t {
+                kelompok[k].1.push((fi, wi));
+                foto[fi].wajah[wi].kel = Some(k);
+                continue;
+            }
+            let terbaik = kel_kecil
+                .iter()
+                .enumerate()
+                .map(|(i, (c, _))| (i, mirip(c, &e)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|&(_, s)| s >= AMBANG_KECIL)
+                .map(|(i, _)| i);
+            let k = terbaik.unwrap_or_else(|| {
+                kel_kecil.push((vec![0.0; e.len()], vec![]));
+                jangkar_kecil.push(vec![]);
+                kel_kecil.len() - 1
+            });
+            let (cent, angg) = &mut kel_kecil[k];
+            let n = angg.len() as f32;
+            for (c, v) in cent.iter_mut().zip(&e) {
+                *c = (*c * n + v) / (n + 1.0);
+            }
+            angg.push((fi, wi));
+            jangkar_kecil[k].push(e);
+        }
+        gabungkan(&mut kel_kecil, &mut jangkar_kecil, AMBANG_KECIL);
+        for (mut c, angg) in kel_kecil.into_iter().filter(|k| !k.1.is_empty()) {
+            if angg.len() == 1 {
+                c.clear(); // satu wajah kecil saja: tetap "wajah kurang jelas", tidak dikenali otomatis
+            }
+            let k = kelompok.len();
+            for &(fi, wi) in &angg {
+                foto[fi].wajah[wi].kel = Some(k);
+            }
+            kelompok.push((c, angg));
         }
     }
     // urutkan kelompok dari yang terbesar (yang wajahnya jelas lebih dulu), lalu perbarui nomor kelompok di tiap wajah
@@ -265,9 +333,9 @@ fn kemiripan_kelompok(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
     if n == 0 { f32::MIN } else { top[..n].iter().sum::<f32>() / n as f32 }
 }
 
-/// Gabungkan pasangan kelompok paling mirip berulang kali selama kemiripannya >= AMBANG_GABUNG.
+/// Gabungkan pasangan kelompok paling mirip berulang kali selama kemiripannya >= `ambang`.
 /// Kelompok yang digabung dikosongkan; hasilnya nomor kelompok baru untuk tiap nomor lama.
-fn gabungkan(kelompok: &mut [(Vec<f32>, Vec<(usize, usize)>)], jangkar: &mut [Vec<Vec<f32>>]) -> Vec<usize> {
+fn gabungkan(kelompok: &mut [(Vec<f32>, Vec<(usize, usize)>)], jangkar: &mut [Vec<Vec<f32>>], ambang: f32) -> Vec<usize> {
     use rayon::prelude::*;
     let n = kelompok.len();
     let mut induk: Vec<usize> = (0..n).collect();
@@ -285,7 +353,7 @@ fn gabungkan(kelompok: &mut [(Vec<f32>, Vec<(usize, usize)>)], jangkar: &mut [Ve
             .into_par_iter()
             .filter(|&j| j != i && !jangkar[j].is_empty() && pusat[i].iter().zip(&pusat[j]).map(|(p, q)| p * q).sum::<f32>() >= 0.25)
             .map(|j| (j, kemiripan_kelompok(&jangkar[i], &jangkar[j])))
-            .filter(|&(_, s)| s >= AMBANG_GABUNG)
+            .filter(|&(_, s)| s >= ambang)
             .collect()
     };
     let mut calon: Vec<Vec<(usize, f32)>> = (0..n).into_par_iter().map(|i| skor_baris(i, &pusat, jangkar)).collect();
@@ -378,18 +446,20 @@ mod tes {
         let w = |arah, geser| WajahSimpan { bbox: [0.0, 0.0, 100.0, 100.0], skor: 0.9, emb: emb(arah, geser) };
         let kecil = WajahSimpan { bbox: [0.0, 0.0, 10.0, 10.0], skor: 0.9, emb: emb(0, 0.0) };
         let mut cache = Cache::new();
-        let daftar: Vec<PathBuf> = ["a.jpg", "b.jpg", "c.jpg"].iter().map(PathBuf::from).collect();
+        let daftar: Vec<PathBuf> = ["a.jpg", "b.jpg", "c.jpg", "d.jpg"].iter().map(PathBuf::from).collect();
+        cache.insert("d.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![WajahSimpan { bbox: [0.0, 0.0, 10.0, 10.0], skor: 0.9, emb: emb(6, 0.0) }] });
         cache.insert("a.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![w(0, 0.0), w(3, 0.0)] });
         cache.insert("b.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![w(3, 0.1), kecil] });
         cache.insert("c.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![w(3, 0.2)] });
         let h = kelompokkan(&daftar, &cache);
-        assert_eq!(h.foto.len(), 3);
+        assert_eq!(h.foto.len(), 4);
         assert_eq!(h.kelompok.len(), 3);
         assert_eq!(h.kelompok[0].anggota, vec![(0, 1), (1, 0), (2, 0)]); // arah 3: 3 wajah
-        assert_eq!(h.kelompok[1].anggota, vec![(0, 0)]);
+        assert_eq!(h.kelompok[1].anggota, vec![(0, 0), (1, 1)]); // wajah kecil ikut ke orang yang mirip
         assert_eq!(h.foto[0].wajah[1].kel, Some(0));
-        // terlalu kecil: tetap jadi kartu sendiri (paling belakang), tanpa sidik sehingga tidak dikenali otomatis
-        assert_eq!(h.foto[1].wajah[1].kel, Some(2));
+        assert_eq!(h.foto[1].wajah[1].kel, Some(1));
+        // wajah kecil yang tidak mirip siapa pun: kartu sendiri tanpa sidik, tidak dikenali otomatis
+        assert_eq!(h.foto[3].wajah[0].kel, Some(2));
         assert!(h.kelompok[2].cent.is_empty());
         assert_eq!(kenali(&h.kelompok[2].cent, &HashMap::from([("Sari".to_string(), vec![h.kelompok[0].cent.clone()])])), None);
         let contoh = HashMap::from([("Sari".to_string(), vec![h.kelompok[0].cent.clone()])]);
@@ -403,7 +473,7 @@ mod tes {
         // A dan B: orang sama (kemiripan ~0.6), C orang lain, D tanpa wajah jelas (tidak ikut digabung)
         let mut kel = vec![(v(0, 0.0), vec![(0, 0)]), (v(0, 1.3), vec![(1, 0), (2, 0)]), (v(5, 0.0), vec![(3, 0)]), (v(0, 0.0), vec![(4, 0)])];
         let mut jangkar = vec![vec![v(0, 0.0)], vec![v(0, 1.3), v(0, 1.4)], vec![v(5, 0.0)], vec![]];
-        let induk = gabungkan(&mut kel, &mut jangkar);
+        let induk = gabungkan(&mut kel, &mut jangkar, AMBANG_GABUNG);
         assert_eq!(induk, vec![0, 0, 2, 3]);
         assert_eq!(kel[0].1, vec![(0, 0), (1, 0), (2, 0)]);
         assert!(kel[1].1.is_empty());
