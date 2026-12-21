@@ -240,31 +240,22 @@ pub fn kenali(cent: &[f32], contoh: &HashMap<String, Vec<Vec<f32>>>) -> Option<S
 }
 
 /// Potongan wajah persegi (RGB) dengan sedikit ruang di sekitarnya.
-/// Seberapa luas sekitar wajah yang ikut dipotong (kali sisi terpanjang wajah). Cukup luas untuk kartu persegi panjang.
-pub const LUAS_POTONG: f32 = 2.6;
+/// Seberapa luas sekitar wajah yang ikut dipotong (kali sisi terpanjang wajah).
+const LUAS_POTONG: f32 = 1.7;
 
-/// Potongan persegi dengan wajah tepat di tengah. Bagian yang keluar dari foto diisi warna polos.
+/// Potongan persegi di sekitar wajah, selalu di dalam foto: kalau wajah di tepi, potongannya digeser masuk
+/// (wajah sedikit keluar dari tengah, tapi gambar tidak pernah kosong atau gepeng).
 pub fn potong(g: &Gambar, bbox: &[f32; 4], ukuran: usize) -> Gambar {
     let cx = (bbox[0] + bbox[2]) / 2.0;
     let cy = (bbox[1] + bbox[3]) / 2.0;
-    let sisi = ((bbox[2] - bbox[0]).max(bbox[3] - bbox[1]) * LUAS_POTONG).max(1.0);
-    let langkah = sisi / ukuran as f32;
-    let (x0, y0) = (cx - sisi / 2.0, cy - sisi / 2.0);
-    // ambil langsung ke ukuran akhir (titik terdekat); cukup halus karena gambar sumber sudah setengah ukuran
-    let mut px = Vec::with_capacity(ukuran * ukuran * 3);
-    for j in 0..ukuran {
-        let y = y0 + (j as f32 + 0.5) * langkah;
-        for i in 0..ukuran {
-            let x = x0 + (i as f32 + 0.5) * langkah;
-            if x < 0.0 || y < 0.0 || x >= g.w as f32 || y >= g.h as f32 {
-                px.extend_from_slice(&[236, 214, 214]);
-            } else {
-                let k = (y as usize * g.w + x as usize) * 3;
-                px.extend_from_slice(&g.px[k..k + 3]);
-            }
-        }
+    let s = (((bbox[2] - bbox[0]).max(bbox[3] - bbox[1]) * LUAS_POTONG) as usize).clamp(1, g.w.min(g.h));
+    let x1 = (cx - s as f32 / 2.0).clamp(0.0, (g.w - s) as f32) as usize;
+    let y1 = (cy - s as f32 / 2.0).clamp(0.0, (g.h - s) as f32) as usize;
+    let mut px = Vec::with_capacity(s * s * 3);
+    for y in y1..y1 + s {
+        px.extend_from_slice(&g.px[(y * g.w + x1) * 3..(y * g.w + x1 + s) * 3]);
     }
-    Gambar { w: ukuran, h: ukuran, px }
+    crate::wajah::ubah_ukuran(&Gambar { w: s, h: s, px }, ukuran, ukuran)
 }
 
 #[cfg(test)]
@@ -305,3 +296,26 @@ mod tes {
     }
 }
 
+
+#[cfg(test)]
+mod tes_potong {
+    use super::*;
+
+    #[test]
+    fn potong_di_tepi_tetap_penuh() {
+        // gambar 100x60: kiri hitam, kanan putih; wajah menempel tepi kiri atas
+        let mut px = vec![0u8; 100 * 60 * 3];
+        for y in 0..60 {
+            for x in 50..100 {
+                px[(y * 100 + x) * 3..(y * 100 + x) * 3 + 3].copy_from_slice(&[255, 255, 255]);
+            }
+        }
+        let g = Gambar { w: 100, h: 60, px };
+        let h = potong(&g, &[0.0, 0.0, 20.0, 20.0], 10);
+        assert_eq!((h.w, h.h), (10, 10));
+        assert!(h.px.iter().all(|&v| v == 0)); // tetap dari foto (hitam), bukan warna isian
+        // wajah lebih besar dari foto: potongan menciut ke sisi terpendek foto
+        let h = potong(&g, &[10.0, 10.0, 90.0, 50.0], 8);
+        assert_eq!((h.w, h.h), (8, 8));
+    }
+}

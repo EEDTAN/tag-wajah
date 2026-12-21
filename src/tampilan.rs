@@ -164,7 +164,7 @@ impl Pemuat {
                         }
                         jadi(crate::wajah::ubah_ukuran(&crate::wajah::Gambar { w: s, h: s, px }, 260, 260))
                     }),
-                    Kunci::Wajah(..) => crate::wajah::baca(&path).zip(bbox).map(|(g, b)| jadi(crate::pindai::potong(&g, &b, 320))),
+                    Kunci::Wajah(..) => crate::wajah::baca(&path).zip(bbox).map(|(g, b)| jadi(crate::pindai::potong(&g, &b, 260))),
                     Kunci::Penuh(_) => crate::wajah::baca(&path).map(jadi),
                 };
                 let _ = tx.send((k, img));
@@ -367,17 +367,13 @@ fn wajah_bulat(ui: &Ui, tex: Option<&TextureHandle>, c: Pos2, rad: f32, cincin: 
     let r = Rect::from_center_size(c, vec2(rad * 2.0, rad * 2.0));
     match tex {
         Some(t) => {
-            let uv = Rect::from_center_size(pos2(0.5, 0.5), vec2(ZOOM_WAJAH, ZOOM_WAJAH));
-            egui::Image::new((t.id(), r.size())).uv(uv).corner_radius(CornerRadius::same(rad.min(127.0) as u8)).paint_at(ui, r);
+            egui::Image::new((t.id(), r.size())).corner_radius(CornerRadius::same(rad.min(127.0) as u8)).paint_at(ui, r);
         }
         None => {
             p.circle_filled(c, rad, PINK_TUA);
         }
     }
 }
-
-/// Potongan wajah mencakup sekitar wajah yang lebar (`pindai::LUAS_POTONG`); bagian tengah ini yang tampil di lingkaran.
-const ZOOM_WAJAH: f32 = 1.7 / crate::pindai::LUAS_POTONG;
 
 /// Ui anak di kotak tertentu tanpa menggeser kursor tata letak induknya.
 /// Gambar kartu orang: potongan wajah, atau seluruh foto untuk nama yang ditambahkan sendiri.
