@@ -379,24 +379,6 @@ fn wajah_bulat(ui: &Ui, tex: Option<&TextureHandle>, c: Pos2, rad: f32, cincin: 
 /// Potongan wajah mencakup sekitar wajah yang lebar (`pindai::LUAS_POTONG`); bagian tengah ini yang tampil di lingkaran.
 const ZOOM_WAJAH: f32 = 1.7 / crate::pindai::LUAS_POTONG;
 
-/// Wajah dalam kotak bersudut tumpul seukuran `r`, dipotong dari tengah supaya tidak gepeng.
-/// `tertutup` = tinggi bagian bawah yang tertutup pita nama: wajah diletakkan di tengah bagian yang terlihat.
-fn wajah_kotak(ui: &Ui, tex: Option<&TextureHandle>, r: Rect, sudut: f32, tertutup: f32) {
-    let Some(t) = tex else {
-        ui.painter().rect_filled(r, sudut, PINK_TUA);
-        return;
-    };
-    let rasio = r.height() / r.width();
-    let (mut w, mut h) = if rasio >= 1.0 { (ZOOM_WAJAH, ZOOM_WAJAH * rasio) } else { (ZOOM_WAJAH / rasio, ZOOM_WAJAH) };
-    let lebih = w.max(h);
-    if lebih > 1.0 {
-        w /= lebih;
-        h /= lebih;
-    }
-    let uv = Rect::from_center_size(pos2(0.5, 0.5 + tertutup / 2.0 / r.height() * h), vec2(w, h));
-    egui::Image::new((t.id(), r.size())).uv(uv).corner_radius(CornerRadius::same(sudut.min(127.0) as u8)).paint_at(ui, r);
-}
-
 /// Ui anak di kotak tertentu tanpa menggeser kursor tata letak induknya.
 /// Gambar kartu orang: potongan wajah, atau seluruh foto untuk nama yang ditambahkan sendiri.
 fn kunci_kartu(w: (usize, usize)) -> Kunci {
@@ -1071,7 +1053,7 @@ impl App {
         }
     }
 
-    /// Kartu satu orang: foto wajah mengikuti bentuk kartu, nama di atas foto, kolom nama di bawah.
+    /// Kartu satu orang: foto wajah bulat, nama di bawahnya, lalu kolom nama.
     fn kartu_orang(&mut self, ui: &mut Ui, i: usize, ukuran: egui::Vec2, skala: f32) -> Option<AksiKartu> {
         let (r, resp) = ui.allocate_exact_size(ukuran, Sense::click());
         if !ui.is_rect_visible(r) {
@@ -1093,9 +1075,7 @@ impl App {
         let m = (12.0 * skala).max(8.0);
         let tb = (48.0 * skala).max(32.0);
         let bawah = Rect::from_min_size(pos2(r.left() + m, r.bottom() - m - tb), vec2(r.width() - 2.0 * m, tb));
-        let foto = Rect::from_min_max(r.left_top() + vec2(m, m), pos2(r.right() - m, bawah.top() - m * 0.8));
-        let sudut_foto = (sudut - m * 0.6).max(8.0);
-        // nama dan keterangan di pita gelap di bagian bawah foto
+        // nama dan keterangan di atas baris bawah, foto bulat mengisi sisa ruang di atasnya
         let (judul, ket) = match &siapa {
             Siapa::Nama(n) => (n.clone(), format!("ada di {} foto", ribuan(jumlah))),
             Siapa::Kelompok(k) => {
@@ -1107,22 +1087,22 @@ impl App {
                 ("Siapa ini?".to_string(), ket)
             }
         };
-        let lebar_teks = foto.width() - 16.0;
-        let mut job = egui::text::LayoutJob::simple_singleline(judul, huruf(f(20.0), 2), Color32::WHITE);
+        let lebar_teks = r.width() - 2.0 * m;
+        let mut job = egui::text::LayoutJob::simple_singleline(judul, huruf(f(20.0), 2), TEKS);
         job.wrap = egui::text::TextWrapping::truncate_at_width(lebar_teks);
         let g = p.layout_job(job);
-        let mut job = egui::text::LayoutJob::simple_singleline(ket, huruf(f(14.0), 0), Color32::from_white_alpha(225));
+        let mut job = egui::text::LayoutJob::simple_singleline(ket, huruf(f(14.0), 0), TEKS2);
         job.wrap = egui::text::TextWrapping::truncate_at_width(lebar_teks);
         let g2 = p.layout_job(job);
-        let celah = 6.0 * skala.max(0.7);
-        let pita = Rect::from_min_max(pos2(foto.left(), foto.bottom() - g.size().y - g2.size().y - celah * 2.0), foto.right_bottom());
+        let y_ket = bawah.top() - m * 0.6 - g2.size().y;
+        let y_judul = y_ket - g.size().y;
+        p.galley(pos2(r.center().x - g.size().x / 2.0, y_judul), g, TEKS);
+        p.galley(pos2(r.center().x - g2.size().x / 2.0, y_ket), g2, TEKS2);
+        let atas = r.top() + m * 1.2;
+        let bawah_foto = y_judul - m * 0.6;
+        let rad = (((bawah_foto - atas) / 2.0).min(r.width() / 2.0 - m) - 4.0).max(10.0);
         let tex = self.pemuat.ambil(kunci_kartu(wajah), &self.album);
-        wajah_kotak(ui, tex.as_ref(), foto, sudut_foto, pita.height());
-        let s8 = sudut_foto.min(127.0) as u8;
-        p.rect_filled(pita, CornerRadius { nw: 0, ne: 0, sw: s8, se: s8 }, Color32::from_black_alpha(125));
-        let y = pita.top() + celah;
-        p.galley(pos2(pita.center().x - g.size().x / 2.0, y), g.clone(), Color32::WHITE);
-        p.galley(pos2(pita.center().x - g2.size().x / 2.0, y + g.size().y), g2, Color32::WHITE);
+        wajah_bulat(ui, tex.as_ref(), pos2(r.center().x, (atas + bawah_foto) / 2.0), rad, Color32::WHITE);
         // baris bawah
         let mut hasil = None;
         p.rect_filled(bawah, tb / 2.0, Color32::WHITE);
