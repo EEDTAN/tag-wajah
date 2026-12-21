@@ -22,9 +22,12 @@ pub struct Orang {
     pub siapa: Siapa,
     /// indeks foto, urut
     pub foto: Vec<usize>,
-    /// wajah contoh untuk kartu (yang paling besar)
+    /// wajah contoh untuk kartu (yang paling besar); indeks wajah `TANPA_WAJAH` = nama tambahan, pakai seluruh foto
     pub wajah: (usize, usize),
 }
+
+/// Penanda "tidak ada kotak wajah": nama ditambahkan sendiri ke seluruh foto.
+pub const TANPA_WAJAH: usize = usize::MAX;
 
 /// Nama yang aman dipakai sebagai tag: spasi dirapikan, titik koma (pemisah tag di Windows) jadi koma.
 pub fn rapikan_nama(n: &str) -> Option<String> {
@@ -40,13 +43,40 @@ impl Album {
         self.hasil.foto[fi].wajah[wi].kel.and_then(|k| self.hasil.kelompok[k].nama.clone())
     }
 
-    /// Nama semua orang di satu foto, urut abjad, tanpa dobel.
+    /// Nama yang ditambahkan sendiri ke satu foto.
+    pub fn nama_manual(&self, fi: usize) -> &[String] {
+        self.simpan.manual.get(&self.hasil.foto[fi].path.to_string_lossy().to_string()).map_or(&[], |v| v.as_slice())
+    }
+
+    /// Tambah nama ke seluruh foto, atau hapus kalau sudah ada.
+    pub fn ubah_manual(&mut self, fi: usize, nama: &str) {
+        let Some(nama) = rapikan_nama(nama) else { return };
+        let daftar = self.simpan.manual.entry(self.hasil.foto[fi].path.to_string_lossy().to_string()).or_default();
+        match daftar.iter().position(|n| *n == nama) {
+            Some(i) => {
+                daftar.remove(i);
+            }
+            None => daftar.push(nama),
+        }
+        self.simpan.manual.retain(|_, v| !v.is_empty());
+    }
+
+    /// Nama semua orang di satu foto (dari wajah dan tambahan sendiri), urut abjad, tanpa dobel.
     pub fn nama_foto(&self, fi: usize) -> Vec<String> {
-        let s: BTreeSet<String> = (0..self.hasil.foto[fi].wajah.len()).filter_map(|wi| self.nama_wajah(fi, wi)).collect();
+        let mut s: BTreeSet<String> = (0..self.hasil.foto[fi].wajah.len()).filter_map(|wi| self.nama_wajah(fi, wi)).collect();
+        s.extend(self.nama_manual(fi).iter().cloned());
         s.into_iter().collect()
     }
 
+    /// Foto yang belum punya nama sama sekali.
+    pub fn foto_tanpa_nama(&self) -> Vec<usize> {
+        (0..self.hasil.foto.len()).filter(|&fi| self.nama_foto(fi).is_empty()).collect()
+    }
+
     fn luas(&self, (fi, wi): (usize, usize)) -> f32 {
+        if wi == TANPA_WAJAH {
+            return 0.0;
+        }
         let b = self.hasil.foto[fi].wajah[wi].bbox;
         (b[2] - b[0]) * (b[3] - b[1])
     }
@@ -80,6 +110,11 @@ impl Album {
                 }
             }
         }
+        for fi in 0..self.hasil.foto.len() {
+            for n in self.nama_manual(fi) {
+                bernama.entry(n.clone()).or_insert_with(|| (BTreeSet::new(), (fi, TANPA_WAJAH))).0.insert(fi);
+            }
+        }
         let mut out: Vec<Orang> = bernama.into_iter().map(|(n, (f, w))| Orang { siapa: Siapa::Nama(n), foto: f.into_iter().collect(), wajah: w }).collect();
         out.sort_by_key(|o| std::cmp::Reverse(o.foto.len()));
         let mut t: Vec<Orang> = tanpa
@@ -96,6 +131,7 @@ impl Album {
     pub fn semua_nama(&self) -> Vec<String> {
         let mut s: BTreeSet<String> = self.hasil.kelompok.iter().filter_map(|k| k.nama.clone()).collect();
         s.extend(self.simpan.koreksi.values().flatten().cloned());
+        s.extend(self.simpan.manual.values().flatten().cloned());
         s.into_iter().collect()
     }
 
@@ -110,7 +146,9 @@ impl Album {
         let Some(nama) = rapikan_nama(nama) else { return };
         let kel = &mut self.hasil.kelompok[k];
         kel.nama = Some(nama.clone());
-        self.simpan.contoh.entry(nama).or_default().push(kel.cent.clone());
+        if !kel.cent.is_empty() {
+            self.simpan.contoh.entry(nama).or_default().push(kel.cent.clone());
+        }
     }
 
     /// Ganti nama orang di semua tempat. `baru` None = hapus nama (wajahnya jadi belum bernama lagi).
@@ -131,6 +169,17 @@ impl Album {
                 *v = baru.clone();
             }
         }
+        for v in self.simpan.manual.values_mut() {
+            if let Some(i) = v.iter().position(|n| n == lama) {
+                v.remove(i);
+                if let Some(b) = &baru
+                    && !v.contains(b)
+                {
+                    v.push(b.clone());
+                }
+            }
+        }
+        self.simpan.manual.retain(|_, v| !v.is_empty());
         if let Some(c) = self.simpan.contoh.remove(lama)
             && let Some(b) = &baru
         {
@@ -146,6 +195,11 @@ impl Album {
 
     /// Keluarkan foto dari satu orang: semua wajah orang itu di foto tersebut jadi "bukan siapa-siapa".
     pub fn keluarkan(&mut self, siapa: &Siapa, fi: usize) {
+        if let Siapa::Nama(n) = siapa
+            && self.nama_manual(fi).contains(n)
+        {
+            self.ubah_manual(fi, n);
+        }
         for wi in 0..self.hasil.foto[fi].wajah.len() {
             let cocok = match siapa {
                 Siapa::Nama(n) => self.nama_wajah(fi, wi).as_deref() == Some(n),
@@ -179,7 +233,7 @@ impl Album {
 
     /// Jumlah foto yang punya minimal satu nama.
     pub fn foto_bernama(&self) -> usize {
-        (0..self.hasil.foto.len()).filter(|&fi| (0..self.hasil.foto[fi].wajah.len()).any(|wi| self.nama_wajah(fi, wi).is_some())).count()
+        (0..self.hasil.foto.len()).filter(|&fi| !self.nama_foto(fi).is_empty()).count()
     }
 }
 
@@ -189,7 +243,7 @@ mod tes {
     use crate::pindai::{Foto, Kelompok, WajahFoto};
 
     fn album() -> Album {
-        let w = |kel| WajahFoto { bbox: [0.0, 0.0, 50.0, 50.0], kel };
+        let w = |kel| WajahFoto { bbox: [0.0, 0.0, 50.0, 50.0], kel, badan: false };
         let foto = vec![
             Foto { path: "a.jpg".into(), wajah: vec![w(Some(0)), w(Some(1))] },
             Foto { path: "b.jpg".into(), wajah: vec![w(Some(0))] },
@@ -244,6 +298,16 @@ mod tes {
         assert!(a.rencana_tag().is_empty());
         a.ganti_nama("Sari,Dewi", None);
         assert_eq!(a.rencana_tag().len(), 2);
+
+        // nama tambahan sendiri: ikut di foto, di daftar orang, bisa diganti dan dikeluarkan
+        a.ubah_manual(3, "Nenek");
+        assert_eq!(a.nama_foto(3), vec!["Nenek".to_string()]);
+        assert!(a.orang(1).iter().any(|o| o.siapa == Siapa::Nama("Nenek".into()) && o.foto == vec![3] && o.wajah.1 == TANPA_WAJAH));
+        a.ganti_nama("Nenek", Some("Oma"));
+        assert_eq!(a.nama_foto(3), vec!["Oma".to_string()]);
+        a.keluarkan(&Siapa::Nama("Oma".into()), 3);
+        assert!(a.nama_foto(3).is_empty() && a.simpan.manual.is_empty());
+        assert_eq!(a.foto_tanpa_nama(), vec![0, 1, 2, 3]);
         // pindai ulang: kelompok dikenali dari contoh
         a.beri_nama_kelompok(0, "Mama");
         a.hasil.kelompok[0].nama = None;

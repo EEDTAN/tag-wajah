@@ -20,7 +20,7 @@ fn uji_mandiri(folder: &str, hasil: &str) {
         if !model::ada() {
             model::unduh(&|_, _| {})?;
         }
-        let mut m = wajah::Mesin::muat(&model::folder_model())?;
+        let mut m = wajah::Mesin::muat(&model::folder_model(), &model::model_orang())?;
         let h = pindai::pindai(&PathBuf::from(folder), &mut m, &|_| {}, &mut Default::default())?;
         let wajah: usize = h.foto.iter().map(|f| f.wajah.iter().filter(|w| w.kel.is_some()).count()).sum();
         Ok(format!("OK foto={} wajah={} kelompok={}", h.foto.len(), wajah, h.kelompok.len()))

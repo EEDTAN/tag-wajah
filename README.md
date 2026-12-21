@@ -23,7 +23,7 @@ Windows sebenarnya punya kolom Tags di foto (klik kanan → Properties → Detai
 ## Cara pakai
 
 1. Buka aplikasi, klik **Pilih folder foto**. Foto di dalam subfolder ikut dibaca.
-2. Tunggu sampai pemindaian selesai. Wajah yang mirip dikumpulkan dalam satu kartu.
+2. Tunggu sampai pemindaian selesai. Wajah yang mirip dikumpulkan dalam satu kartu. Pemindaian pertama memang lama, kira-kira 10–15 menit untuk 1.000 foto. Pemindaian berikutnya hanya membaca foto baru.
 3. Ketik nama di kartu **Siapa ini?**, lalu tekan Enter.
 4. Klik **Tulis ke tag foto** di panel kanan. Nama-nama masuk ke kolom Tags setiap foto.
 5. Di File Explorer, buka folder fotonya lalu ketik `tag:Mama` di kotak pencarian.
@@ -42,6 +42,12 @@ Kalau nanti kamu menambah foto baru ke folder yang sama dan memindai ulang, waja
 
 ![Penampil foto](docs/penampil.png)
 
+**Tidak ada orang yang dilewati.** Wajah miring, menunduk, terpotong di tepi foto, atau buram tetap masuk. Wajah yang hanya muncul sekali tetap dapat kartu sendiri. Orang yang wajahnya tidak terlihat sama sekali, misalnya membelakangi kamera, dikenali dari badannya. Kartunya bertulisan "wajahnya tidak terlihat", dan kamu yang memberi nama.
+
+**Tambah nama sendiri.** Kalau masih ada orang yang terlewat, buka fotonya lalu klik **Tambah nama** di pojok kanan bawah. Pilih namanya atau ketik nama baru. Saringan **Foto tanpa nama** di halaman utama menampilkan semua foto yang belum ada namanya, jadi mudah dicek satu per satu.
+
+![Tambah nama sendiri](docs/tambah.png)
+
 **Cari foto bersama.** Pilih dua orang atau lebih, dan yang muncul hanya foto yang ada mereka semua.
 
 ![Cari foto bersama](docs/cari.png)
@@ -55,6 +61,7 @@ Kalau nanti kamu menambah foto baru ke folder yang sama dan memindai ulang, waja
 - **Tag ikut terbawa** saat foto disalin, dikirim lewat WhatsApp sebagai *Dokumen*, atau disimpan di Google Drive, OneDrive, Dropbox, dan sejenisnya. Tag **hilang** kalau foto dikirim lewat WhatsApp sebagai foto biasa, karena WhatsApp mengompres ulang gambarnya.
 - **Semua berjalan di komputermu.** Tidak ada foto yang diunggah ke mana pun. Data nama dan hasil pindai disimpan di `%LOCALAPPDATA%\TagWajah`.
 - **Model wajah diunduh sekali** (sekitar 280 MB) saat pertama dipakai, dari rilis resmi [insightface](https://github.com/deepinsight/insightface) (buffalo_l). Model itu berlisensi khusus untuk penggunaan non-komersial.
+- **Model pendeteksi orang** (36 MB) ikut diunduh sekali, dari rilis resmi [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX) (yolox_s, lisensi Apache-2.0).
 
 ## Memasang
 
@@ -71,7 +78,7 @@ python bangun.py
 
 Installer muncul di folder `rilis\`. Gambar layar di README dibuat dari foto kartun buatan `buat_demo.py`, jadi tidak ada wajah sungguhan di repo ini.
 
-Dibuat dengan [egui](https://github.com/emilk/egui), [ONNX Runtime](https://onnxruntime.ai/), dan model wajah dari [insightface](https://github.com/deepinsight/insightface).
+Dibuat dengan [egui](https://github.com/emilk/egui), [ONNX Runtime](https://onnxruntime.ai/), model wajah dari [insightface](https://github.com/deepinsight/insightface), dan model pendeteksi orang dari [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX).
 
 ## Dukung
 

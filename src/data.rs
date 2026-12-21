@@ -26,6 +26,7 @@ pub fn kunci_wajah(foto: &Path, i: usize) -> String {
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Simpanan {
     /// folder foto terakhir
     pub folder: Option<PathBuf>,
@@ -35,6 +36,8 @@ pub struct Simpanan {
     pub koreksi: HashMap<String, Option<String>>,
     /// nama yang terakhir ditulis aplikasi ke tag tiap foto (supaya bisa diganti tanpa menghapus tag lain)
     pub ditulis: HashMap<String, Vec<String>>,
+    /// nama yang ditambahkan sendiri ke foto (orang yang tidak terdeteksi sama sekali)
+    pub manual: HashMap<String, Vec<String>>,
 }
 
 impl Simpanan {
@@ -68,12 +71,16 @@ pub struct Rekaman {
 
 pub type Cache = HashMap<String, Rekaman>;
 
+/// v2 (1.2.0): deteksi dua ukuran + badan orang. Cache lama dibuang supaya semua foto dipindai ulang.
+const FILE_CACHE: &str = "cache2.bin";
+
 pub fn muat_cache() -> Cache {
-    fs::read(folder_data().join("cache.bin")).ok().and_then(|b| bincode::deserialize(&b).ok()).unwrap_or_default()
+    let _ = fs::remove_file(folder_data().join("cache.bin"));
+    fs::read(folder_data().join(FILE_CACHE)).ok().and_then(|b| bincode::deserialize(&b).ok()).unwrap_or_default()
 }
 
 pub fn simpan_cache(c: &Cache) -> std::io::Result<()> {
-    tulis_aman(&folder_data().join("cache.bin"), &bincode::serialize(c).map_err(std::io::Error::other)?)
+    tulis_aman(&folder_data().join(FILE_CACHE), &bincode::serialize(c).map_err(std::io::Error::other)?)
 }
 
 pub fn sig(p: &Path) -> Option<(u64, i64)> {

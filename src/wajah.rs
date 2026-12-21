@@ -178,7 +178,14 @@ pub struct Wajah {
 }
 
 pub const FILE_MODEL: [&str; 2] = ["det_10g.onnx", "w600k_r50.onnx"];
-const UKURAN_DET: usize = 640;
+/// Dua ukuran: 640 untuk wajah besar, 1024 untuk wajah kecil di foto ramai.
+const UKURAN_DET: [usize; 2] = [640, 1024];
+/// Tepi hitam di sekeliling foto (bagian sisi terpanjang), supaya wajah yang terpotong pinggir foto tetap terdeteksi.
+const TEPI_DET: f32 = 0.1;
+/// Pendeteksi badan orang YOLOX-S (COCO, kelas 0 = orang), untuk orang yang wajahnya tidak terlihat.
+pub const FILE_ORANG: &str = "yolox_s.onnx";
+const UKURAN_ORANG: usize = 640;
+pub const AMBANG_ORANG: f32 = 0.5;
 const AMBANG_DET: f32 = 0.5;
 const AMBANG_NMS: f32 = 0.4;
 const ARCFACE: [[f32; 2]; 5] =
@@ -187,6 +194,7 @@ const ARCFACE: [[f32; 2]; 5] =
 pub struct Mesin {
     det: Session,
     rec: Session,
+    orang: Session,
 }
 
 /// Folder berisi onnxruntime.dll: di samping .exe.
@@ -214,9 +222,53 @@ fn sesi(file: &Path) -> Result<Session, String> {
 }
 
 impl Mesin {
-    pub fn muat(model: &Path) -> Result<Mesin, String> {
+    pub fn muat(model: &Path, model_orang: &Path) -> Result<Mesin, String> {
         siapkan_ort()?;
-        Ok(Mesin { det: sesi(&model.join(FILE_MODEL[0]))?, rec: sesi(&model.join(FILE_MODEL[1]))? })
+        Ok(Mesin { det: sesi(&model.join(FILE_MODEL[0]))?, rec: sesi(&model.join(FILE_MODEL[1]))?, orang: sesi(model_orang)? })
+    }
+
+    /// Badan orang di gambar (sidik kosong), urut dari skor tertinggi.
+    pub fn orang(&mut self, g: &Gambar) -> Result<Vec<Wajah>, String> {
+        self.deteksi_orang(g).map_err(|e| e.to_string())
+    }
+
+    fn deteksi_orang(&mut self, g: &Gambar) -> ort::Result<Vec<Wajah>> {
+        let s = UKURAN_ORANG;
+        let r = (s as f32 / g.w as f32).min(s as f32 / g.h as f32);
+        let (nw, nh) = (((g.w as f32 * r) as usize).clamp(1, s), ((g.h as f32 * r) as usize).clamp(1, s));
+        let kecil = ubah_ukuran(g, nw, nh);
+        // cara YOLOX: gambar di pojok kiri atas, sisanya abu-abu 114, urutan warna BGR, nilai 0-255
+        let mut data = vec![114f32; 3 * s * s];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..3 {
+                    data[c * s * s + y * s + x] = kecil.px[(y * nw + x) * 3 + 2 - c] as f32;
+                }
+            }
+        }
+        let keluar = self.orang.run(ort::inputs![Tensor::from_array(([1usize, 3, s, s], data))?])?;
+        let (_, o) = keluar[0].try_extract_tensor::<f32>()?;
+        let mut calon = vec![];
+        let mut i = 0;
+        for langkah in [8usize, 16, 32] {
+            let n = s / langkah;
+            for gy in 0..n {
+                for gx in 0..n {
+                    let p = &o[i * 85..i * 85 + 85];
+                    i += 1;
+                    let skor = p[4] * p[5];
+                    if skor < AMBANG_ORANG {
+                        continue;
+                    }
+                    let l = langkah as f32;
+                    let (cx, cy, w, h) = ((p[0] + gx as f32) * l, (p[1] + gy as f32) * l, p[2].exp() * l, p[3].exp() * l);
+                    let bbox = [(cx - w / 2.0) / r, (cy - h / 2.0) / r, (cx + w / 2.0) / r, (cy + h / 2.0) / r];
+                    calon.push(Wajah { bbox, skor, kps: [[0.0; 2]; 5], emb: vec![] });
+                }
+            }
+        }
+        calon.sort_by(|a, b| b.skor.total_cmp(&a.skor));
+        Ok(nms(calon))
     }
 
     /// Semua wajah di gambar, urut dari skor tertinggi.
@@ -229,7 +281,22 @@ impl Mesin {
     }
 
     fn deteksi(&mut self, g: &Gambar) -> ort::Result<Vec<Wajah>> {
-        let s = UKURAN_DET;
+        let tepi = (g.w.max(g.h) as f32 * TEPI_DET) as usize;
+        let mut besar = Gambar { w: g.w + 2 * tepi, h: g.h + 2 * tepi, px: vec![0u8; (g.w + 2 * tepi) * (g.h + 2 * tepi) * 3] };
+        for y in 0..g.h {
+            let a = ((y + tepi) * besar.w + tepi) * 3;
+            besar.px[a..a + g.w * 3].copy_from_slice(&g.px[y * g.w * 3..(y + 1) * g.w * 3]);
+        }
+        let mut calon = vec![];
+        for s in UKURAN_DET {
+            calon.extend(self.deteksi_ukuran(&besar, s, tepi as f32)?);
+        }
+        calon.sort_by(|a, b| b.skor.total_cmp(&a.skor));
+        Ok(nms(calon))
+    }
+
+    /// Wajah pada satu ukuran masukan; koordinat dikembalikan ke gambar tanpa tepi.
+    fn deteksi_ukuran(&mut self, g: &Gambar, s: usize, tepi: f32) -> ort::Result<Vec<Wajah>> {
         let (nw, nh) = if g.h as f32 / g.w as f32 > 1.0 {
             (((s as f32) / (g.h as f32 / g.w as f32)) as usize, s)
         } else {
@@ -261,19 +328,18 @@ impl Mesin {
                 let pos = i / 2; // 2 anchor per titik
                 let (cx, cy) = (((pos % lebar) * langkah) as f32, ((pos / lebar) * langkah) as f32);
                 let d = |j: usize| kotak[i * 4 + j] * langkah as f32;
-                let bbox = [(cx - d(0)) / skala, (cy - d(1)) / skala, (cx + d(2)) / skala, (cy + d(3)) / skala];
+                let bbox = [(cx - d(0)) / skala - tepi, (cy - d(1)) / skala - tepi, (cx + d(2)) / skala - tepi, (cy + d(3)) / skala - tepi];
                 let mut kps = [[0f32; 2]; 5];
                 for (j, p) in kps.iter_mut().enumerate() {
                     *p = [
-                        (cx + titik[i * 10 + j * 2] * langkah as f32) / skala,
-                        (cy + titik[i * 10 + j * 2 + 1] * langkah as f32) / skala,
+                        (cx + titik[i * 10 + j * 2] * langkah as f32) / skala - tepi,
+                        (cy + titik[i * 10 + j * 2 + 1] * langkah as f32) / skala - tepi,
                     ];
                 }
                 calon.push(Wajah { bbox, skor: sk, kps, emb: vec![] });
             }
         }
-        calon.sort_by(|a, b| b.skor.total_cmp(&a.skor));
-        Ok(nms(calon))
+        Ok(calon)
     }
 
     fn sidik(&mut self, g: &Gambar, kps: &[[f32; 2]; 5]) -> ort::Result<Vec<f32>> {

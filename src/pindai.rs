@@ -1,4 +1,4 @@
-//! Memindai folder: cari semua foto JPG, baca wajahnya (yang belum ada di cache), lalu kelompokkan wajah yang mirip.
+//! Memindai folder: cari semua foto, baca wajah dan badan orangnya (yang belum ada di cache), lalu kelompokkan wajah yang mirip.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,8 +14,11 @@ const EXT_TAG: [&str; 8] = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff",
 pub fn bisa_ditag(p: &Path) -> bool {
     p.extension().is_some_and(|x| EXT_TAG.iter().any(|e| x.eq_ignore_ascii_case(e)))
 }
-pub const MIN_SKOR: f32 = 0.70; // skor deteksi wajah minimum
-pub const MIN_LEBAR: f32 = 40.0; // lebar wajah minimum (foto dibaca setengah ukuran, jadi 80 piksel asli)
+// Wajah di bawah batas ini tetap ditampilkan, tapi sebagai kartu sendiri: sidiknya kurang bisa dipercaya untuk dikelompokkan.
+pub const MIN_SKOR: f32 = 0.5; // skor deteksi wajah minimum untuk dikelompokkan
+pub const MIN_LEBAR: f32 = 40.0; // lebar wajah minimum untuk dikelompokkan (foto dibaca setengah ukuran, jadi 80 piksel asli)
+/// Badan orang lebih pendek dari bagian ini (dari tinggi foto) dianggap orang lewat di kejauhan dan tidak ditampilkan.
+pub const MIN_TINGGI_ORANG: f32 = 0.2;
 pub const AMBANG: f32 = 0.45; // kemiripan minimum untuk orang yang sama
 pub const AMBANG_KENAL: f32 = 0.50; // kemiripan minimum untuk mengisi nama otomatis
 
@@ -28,8 +31,9 @@ pub enum Pesan {
 
 pub struct WajahFoto {
     pub bbox: [f32; 4],
-    /// kelompok wajah; None = wajah terlalu kecil/kabur, tidak dipakai
     pub kel: Option<usize>,
+    /// badan orang yang wajahnya tidak terlihat
+    pub badan: bool,
 }
 
 pub struct Foto {
@@ -38,6 +42,7 @@ pub struct Foto {
 }
 
 pub struct Kelompok {
+    /// rata-rata sidik wajah; kosong = kartu satu wajah yang kurang jelas atau badan tanpa wajah (tidak dicocokkan)
     pub cent: Vec<f32>,
     /// (indeks foto, indeks wajah)
     pub anggota: Vec<(usize, usize)>,
@@ -98,15 +103,30 @@ pub fn pindai(folder: &Path, mesin: &mut Mesin, kirim: &(dyn Fn(Pesan) + Sync), 
                     kirim(Pesan::Progres(n, perlu.len()));
                     out.push(match g {
                         None => Rekaman { sig: *sig, gagal: true, wajah: vec![] },
-                        Some(g) => Rekaman {
-                            sig: *sig,
-                            gagal: false,
-                            wajah: mesin
-                                .wajah(g)?
+                        Some(g) => {
+                            let wajah = mesin.wajah(g)?;
+                            // badan orang yang tidak memuat wajah mana pun = orang yang wajahnya tidak terlihat
+                            let badan: Vec<_> = mesin
+                                .orang(g)?
                                 .into_iter()
-                                .map(|w| WajahSimpan { bbox: w.bbox, skor: w.skor, emb: w.emb.iter().map(|&v| half::f16::from_f32(v)).collect() })
-                                .collect(),
-                        },
+                                .filter(|b| b.bbox[3] - b.bbox[1] >= g.h as f32 * MIN_TINGGI_ORANG)
+                                .filter(|b| {
+                                    !wajah.iter().any(|w| {
+                                        let (x, y) = ((w.bbox[0] + w.bbox[2]) / 2.0, (w.bbox[1] + w.bbox[3]) / 2.0);
+                                        x >= b.bbox[0] && x <= b.bbox[2] && y >= b.bbox[1] && y <= b.bbox[3]
+                                    })
+                                })
+                                .collect();
+                            Rekaman {
+                                sig: *sig,
+                                gagal: false,
+                                wajah: wajah
+                                    .into_iter()
+                                    .chain(badan)
+                                    .map(|w| WajahSimpan { bbox: w.bbox, skor: w.skor, emb: w.emb.iter().map(|&v| half::f16::from_f32(v)).collect() })
+                                    .collect(),
+                            }
+                        }
                     });
                 }
                 Ok(out)
@@ -139,14 +159,18 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
         let mut wajah = vec![];
         if let Some(c) = cache.get(&p.to_string_lossy().to_string()) {
             for (wi, w) in c.wajah.iter().enumerate() {
-                if w.skor < MIN_SKOR || w.bbox[2] - w.bbox[0] < MIN_LEBAR {
-                    wajah.push(WajahFoto { bbox: w.bbox, kel: None });
+                let badan = w.emb.is_empty();
+                if badan || w.skor < MIN_SKOR || w.bbox[2] - w.bbox[0] < MIN_LEBAR {
+                    // tetap ditampilkan sebagai kartu sendiri, supaya bisa diberi nama
+                    kelompok.push((vec![], vec![(fi, wi)]));
+                    wajah.push(WajahFoto { bbox: w.bbox, kel: Some(kelompok.len() - 1), badan });
                     continue;
                 }
                 let emb: Vec<f32> = w.emb.iter().map(|v| v.to_f32()).collect();
                 let terbaik = kelompok
                     .iter()
                     .enumerate()
+                    .filter(|(_, (c, _))| !c.is_empty())
                     .map(|(i, (c, _))| (i, mirip(c, &emb)))
                     .max_by(|a, b| a.1.total_cmp(&b.1))
                     .filter(|&(_, s)| s >= AMBANG)
@@ -166,14 +190,14 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
                     }
                 };
                 kelompok[k].1.push((fi, wi));
-                wajah.push(WajahFoto { bbox: w.bbox, kel: Some(k) });
+                wajah.push(WajahFoto { bbox: w.bbox, kel: Some(k), badan: false });
             }
         }
         foto.push(Foto { path: p.clone(), wajah });
     }
-    // urutkan kelompok dari yang terbesar, lalu perbarui nomor kelompok di tiap wajah
+    // urutkan kelompok dari yang terbesar (yang wajahnya jelas lebih dulu), lalu perbarui nomor kelompok di tiap wajah
     let mut urut: Vec<usize> = (0..kelompok.len()).collect();
-    urut.sort_by_key(|&i| std::cmp::Reverse(kelompok[i].1.len()));
+    urut.sort_by_key(|&i| (std::cmp::Reverse(kelompok[i].1.len()), kelompok[i].0.is_empty()));
     let mut baru = vec![0; kelompok.len()];
     for (b, &l) in urut.iter().enumerate() {
         baru[l] = b;
@@ -198,6 +222,9 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
 
 /// Nama dari wajah yang sudah pernah diberi nama, atau None kalau tidak ada yang cukup mirip.
 pub fn kenali(cent: &[f32], contoh: &HashMap<String, Vec<Vec<f32>>>) -> Option<String> {
+    if cent.is_empty() {
+        return None;
+    }
     let mut terbaik = None;
     let mut skor = AMBANG_KENAL;
     for (nama, cs) in contoh {
@@ -254,11 +281,14 @@ mod tes {
         cache.insert("c.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![w(3, 0.2)] });
         let h = kelompokkan(&daftar, &cache);
         assert_eq!(h.foto.len(), 3);
-        assert_eq!(h.kelompok.len(), 2);
+        assert_eq!(h.kelompok.len(), 3);
         assert_eq!(h.kelompok[0].anggota, vec![(0, 1), (1, 0), (2, 0)]); // arah 3: 3 wajah
         assert_eq!(h.kelompok[1].anggota, vec![(0, 0)]);
         assert_eq!(h.foto[0].wajah[1].kel, Some(0));
-        assert_eq!(h.foto[1].wajah[1].kel, None); // terlalu kecil
+        // terlalu kecil: tetap jadi kartu sendiri (paling belakang), tanpa sidik sehingga tidak dikenali otomatis
+        assert_eq!(h.foto[1].wajah[1].kel, Some(2));
+        assert!(h.kelompok[2].cent.is_empty());
+        assert_eq!(kenali(&h.kelompok[2].cent, &HashMap::from([("Sari".to_string(), vec![h.kelompok[0].cent.clone()])])), None);
         let contoh = HashMap::from([("Sari".to_string(), vec![h.kelompok[0].cent.clone()])]);
         assert_eq!(kenali(&h.kelompok[0].cent, &contoh).as_deref(), Some("Sari"));
         assert_eq!(kenali(&h.kelompok[1].cent, &contoh), None);
