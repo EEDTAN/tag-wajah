@@ -446,6 +446,8 @@ pub struct App {
     halaman: Halaman,
     saring: Saring,
     isian: HashMap<usize, String>,
+    /// kartu "Siapa ini?" yang daftar namanya sedang terbuka (nomor kelompok)
+    daftar_nama: Option<usize>,
     isian_detail: String,
     cari: BTreeSet<String>,
     lihat: Option<Lihat>,
@@ -481,6 +483,7 @@ impl App {
             halaman: Halaman::Orang,
             saring: Saring::Semua,
             isian: HashMap::new(),
+            daftar_nama: None,
             isian_detail: String::new(),
             cari: BTreeSet::new(),
             lihat: None,
@@ -742,7 +745,8 @@ impl App {
         self.versi += 1;
     }
 
-    /// TW_HALAMAN=beranda|cari|detail, TW_CARI, TW_DETAIL, TW_LIHAT, TW_MENU, TW_SARING, TW_PROSES, TW_TOAST, TW_BENTUK=kotak|tinggi, TW_UKURAN=0|1|2.
+    /// TW_HALAMAN=beranda|cari|detail, TW_CARI, TW_DETAIL, TW_LIHAT, TW_MENU, TW_SARING, TW_PROSES, TW_TOAST, TW_BENTUK=kotak|tinggi, TW_UKURAN=0|1|2,
+    /// TW_DAFTAR=<nomor kelompok> + TW_KETIK: daftar nama di kartu terbuka.
     fn terapkan_hook(&mut self) {
         let v = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
         match v("TW_HALAMAN").as_deref() {
@@ -779,6 +783,10 @@ impl App {
         }
         if let Some(u) = v("TW_UKURAN").and_then(|u| u.parse().ok()) {
             self.album.simpan.kartu_ukuran = u;
+        }
+        if let Some(k) = v("TW_DAFTAR").and_then(|s| s.parse().ok()) {
+            self.daftar_nama = Some(k);
+            self.isian.insert(k, v("TW_KETIK").unwrap_or_default());
         }
         if let Some(t) = v("TW_TOAST") {
             self.toast = Some((t, 0.0));
@@ -1042,6 +1050,7 @@ impl App {
                 (AksiKartu::Nama(n), Siapa::Kelompok(k)) => {
                     self.album.beri_nama_kelompok(k, &n);
                     self.isian.remove(&k);
+                    self.daftar_nama = None;
                     self.berubah();
                 }
                 (_, s) => self.buka_detail(s),
@@ -1131,6 +1140,40 @@ impl App {
                 ikon(&p, bulat, rad_bulat * 0.7, Ikon::Centang, if ada { PEACH } else { Color32::WHITE });
                 if (enter || tombol.clicked()) && ada {
                     hasil = Some(AksiKartu::Nama(isian.clone()));
+                }
+                // daftar nama yang sudah pernah dipakai, tersaring sesuai huruf yang diketik
+                if te.has_focus() {
+                    self.daftar_nama = Some(*k);
+                }
+                if self.daftar_nama == Some(*k) && hasil.is_none() {
+                    let cari = isian.trim().to_lowercase();
+                    let cocok: Vec<String> = self.album.semua_nama().into_iter().filter(|n| n.to_lowercase().contains(&cari)).collect();
+                    let mut daerah = Rect::NOTHING;
+                    if !cocok.is_empty() {
+                        let lebar = bawah.width().max(260.0);
+                        let a = egui::Area::new(id.with("daftar")).order(egui::Order::Foreground).fixed_pos(pos2(bawah.left(), bawah.bottom() + 8.0)).show(ui.ctx(), |ui| {
+                            egui::Frame::new().fill(KARTU).corner_radius(22).inner_margin(14).shadow(egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(90) }).show(ui, |ui| {
+                                ui.set_width(lebar - 28.0);
+                                ui.label(egui::RichText::new("Pilih nama").font(huruf(13.0, 1)).color(TEKS2));
+                                ui.add_space(4.0);
+                                egui::ScrollArea::vertical().max_height(170.0).show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                                        for n in &cocok {
+                                            if pil(ui, n, None, false, true).clicked() {
+                                                hasil = Some(AksiKartu::Nama(n.clone()));
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                        });
+                        daerah = a.response.rect;
+                    }
+                    let luar = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|q| !kotak.contains(q) && !daerah.contains(q)));
+                    if hasil.is_some() || luar || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        self.daftar_nama = None;
+                    }
                 }
             }
         }
