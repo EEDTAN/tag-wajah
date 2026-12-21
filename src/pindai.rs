@@ -20,6 +20,8 @@ pub const MIN_LEBAR: f32 = 40.0; // lebar wajah minimum untuk dikelompokkan (fot
 /// Badan orang lebih pendek dari bagian ini (dari tinggi foto) dianggap orang lewat di kejauhan dan tidak ditampilkan.
 pub const MIN_TINGGI_ORANG: f32 = 0.2;
 pub const AMBANG: f32 = 0.45; // kemiripan minimum untuk orang yang sama
+pub const AMBANG_GABUNG: f32 = 0.42; // tahap 2: kelompok digabung kalau 3 pasang wajah terbaiknya rata-rata semirip ini
+pub const KUALITAS_GABUNG: f32 = 0.72; // hanya wajah yang jelas (skor deteksi) yang dipakai untuk menggabung kelompok
 pub const AMBANG_KENAL: f32 = 0.50; // kemiripan minimum untuk mengisi nama otomatis
 
 pub enum Pesan {
@@ -153,6 +155,7 @@ fn mirip(cent: &[f32], emb: &[f32]) -> f32 {
 /// Kelompok diurutkan dari yang wajahnya paling banyak.
 pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
     let mut kelompok: Vec<(Vec<f32>, Vec<(usize, usize)>)> = vec![];
+    let mut jangkar: Vec<Vec<Vec<f32>>> = vec![]; // wajah jelas per kelompok, untuk tahap penggabungan
     let mut foto = vec![];
     for p in daftar {
         let fi = foto.len();
@@ -163,6 +166,7 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
                 if badan || w.skor < MIN_SKOR || w.bbox[2] - w.bbox[0] < MIN_LEBAR {
                     // tetap ditampilkan sebagai kartu sendiri, supaya bisa diberi nama
                     kelompok.push((vec![], vec![(fi, wi)]));
+                    jangkar.push(vec![]);
                     wajah.push(WajahFoto { bbox: w.bbox, kel: Some(kelompok.len() - 1), badan });
                     continue;
                 }
@@ -185,15 +189,40 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
                         i
                     }
                     None => {
-                        kelompok.push((emb, vec![]));
+                        kelompok.push((emb.clone(), vec![]));
+                        jangkar.push(vec![]);
                         kelompok.len() - 1
                     }
                 };
                 kelompok[k].1.push((fi, wi));
+                if w.skor >= KUALITAS_GABUNG {
+                    jangkar[k].push(emb);
+                }
                 wajah.push(WajahFoto { bbox: w.bbox, kel: Some(k), badan: false });
             }
         }
         foto.push(Foto { path: p.clone(), wajah });
+    }
+    // tahap 2: gabungkan kelompok yang ternyata orang yang sama (misalnya wajah menoleh/gelap yang membuat kartu baru)
+    let induk = gabungkan(&mut kelompok, &mut jangkar);
+    for f in &mut foto {
+        for w in &mut f.wajah {
+            w.kel = w.kel.map(|k| induk[k]);
+        }
+    }
+    let mut pakai = vec![usize::MAX; kelompok.len()];
+    let mut sisa = vec![];
+    for (i, k) in kelompok.into_iter().enumerate() {
+        if !k.1.is_empty() {
+            pakai[i] = sisa.len();
+            sisa.push(k);
+        }
+    }
+    let kelompok = sisa;
+    for f in &mut foto {
+        for w in &mut f.wajah {
+            w.kel = w.kel.map(|k| pakai[k]);
+        }
     }
     // urutkan kelompok dari yang terbesar (yang wajahnya jelas lebih dulu), lalu perbarui nomor kelompok di tiap wajah
     let mut urut: Vec<usize> = (0..kelompok.len()).collect();
@@ -218,6 +247,79 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
         })
         .collect();
     Hasil { foto, kelompok }
+}
+
+/// Kemiripan dua kelompok: rata-rata 3 pasang wajah jelas yang paling mirip (lebih tahan wajah menoleh daripada rata-rata kelompok).
+fn kemiripan_kelompok(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
+    let mut top = [f32::MIN; 3];
+    for x in a {
+        for y in b {
+            let s: f32 = x.iter().zip(y).map(|(p, q)| p * q).sum();
+            if s > top[2] {
+                top[2] = s;
+                top.sort_by(|p, q| q.total_cmp(p));
+            }
+        }
+    }
+    let n = (a.len() * b.len()).min(3);
+    if n == 0 { f32::MIN } else { top[..n].iter().sum::<f32>() / n as f32 }
+}
+
+/// Gabungkan pasangan kelompok paling mirip berulang kali selama kemiripannya >= AMBANG_GABUNG.
+/// Kelompok yang digabung dikosongkan; hasilnya nomor kelompok baru untuk tiap nomor lama.
+fn gabungkan(kelompok: &mut [(Vec<f32>, Vec<(usize, usize)>)], jangkar: &mut [Vec<Vec<f32>>]) -> Vec<usize> {
+    use rayon::prelude::*;
+    let n = kelompok.len();
+    let mut induk: Vec<usize> = (0..n).collect();
+    let rata = |c: &[f32]| {
+        let m = c.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
+        c.iter().map(|v| v / m).collect::<Vec<f32>>()
+    };
+    let mut pusat: Vec<Vec<f32>> = kelompok.iter().map(|k| rata(&k.0)).collect();
+    // pasangan calon: pusatnya cukup dekat (saringan murah), lalu dihitung teliti
+    let skor_baris = |i: usize, pusat: &[Vec<f32>], jangkar: &[Vec<Vec<f32>>]| -> Vec<(usize, f32)> {
+        if jangkar[i].is_empty() {
+            return vec![];
+        }
+        (0..pusat.len())
+            .into_par_iter()
+            .filter(|&j| j != i && !jangkar[j].is_empty() && pusat[i].iter().zip(&pusat[j]).map(|(p, q)| p * q).sum::<f32>() >= 0.25)
+            .map(|j| (j, kemiripan_kelompok(&jangkar[i], &jangkar[j])))
+            .filter(|&(_, s)| s >= AMBANG_GABUNG)
+            .collect()
+    };
+    let mut calon: Vec<Vec<(usize, f32)>> = (0..n).into_par_iter().map(|i| skor_baris(i, &pusat, jangkar)).collect();
+    loop {
+        let terbaik = calon
+            .iter()
+            .enumerate()
+            .flat_map(|(i, b)| b.iter().map(move |&(j, s)| (i, j, s)))
+            .max_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((a, b, _)) = terbaik else { break };
+        // yang nomornya lebih besar masuk ke yang lebih kecil
+        let (i, j) = (a.min(b), a.max(b));
+        let (ni, nj) = (kelompok[i].1.len() as f32, kelompok[j].1.len() as f32);
+        let cj = std::mem::take(&mut kelompok[j].0);
+        for (a, b) in kelompok[i].0.iter_mut().zip(&cj) {
+            *a = (*a * ni + b * nj) / (ni + nj);
+        }
+        let aj = std::mem::take(&mut kelompok[j].1);
+        kelompok[i].1.extend(aj);
+        let jj = std::mem::take(&mut jangkar[j]);
+        jangkar[i].extend(jj);
+        pusat[i] = rata(&kelompok[i].0);
+        for x in induk.iter_mut() {
+            if *x == j {
+                *x = i;
+            }
+        }
+        calon[j].clear();
+        for b in calon.iter_mut() {
+            b.retain(|&(k, _)| k != j && k != i);
+        }
+        calon[i] = skor_baris(i, &pusat, jangkar);
+    }
+    induk
 }
 
 /// Nama dari wajah yang sudah pernah diberi nama, atau None kalau tidak ada yang cukup mirip.
@@ -293,6 +395,19 @@ mod tes {
         let contoh = HashMap::from([("Sari".to_string(), vec![h.kelompok[0].cent.clone()])]);
         assert_eq!(kenali(&h.kelompok[0].cent, &contoh).as_deref(), Some("Sari"));
         assert_eq!(kenali(&h.kelompok[1].cent, &contoh), None);
+    }
+
+    #[test]
+    fn kelompok_mirip_digabung() {
+        let v = |a: usize, g: f32| emb(a, g).iter().map(|x| x.to_f32()).collect::<Vec<f32>>();
+        // A dan B: orang sama (kemiripan ~0.6), C orang lain, D tanpa wajah jelas (tidak ikut digabung)
+        let mut kel = vec![(v(0, 0.0), vec![(0, 0)]), (v(0, 1.3), vec![(1, 0), (2, 0)]), (v(5, 0.0), vec![(3, 0)]), (v(0, 0.0), vec![(4, 0)])];
+        let mut jangkar = vec![vec![v(0, 0.0)], vec![v(0, 1.3), v(0, 1.4)], vec![v(5, 0.0)], vec![]];
+        let induk = gabungkan(&mut kel, &mut jangkar);
+        assert_eq!(induk, vec![0, 0, 2, 3]);
+        assert_eq!(kel[0].1, vec![(0, 0), (1, 0), (2, 0)]);
+        assert!(kel[1].1.is_empty());
+        assert_eq!(kel[3].1, vec![(4, 0)]);
     }
 }
 
