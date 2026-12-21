@@ -163,12 +163,18 @@ impl Album {
             .foto
             .iter()
             .enumerate()
+            .filter(|(_, f)| crate::pindai::bisa_ditag(&f.path))
             .filter_map(|(fi, f)| {
                 let nama = self.nama_foto(fi);
                 let dulu = self.simpan.ditulis.get(&f.path.to_string_lossy().to_string()).cloned().unwrap_or_default();
                 (!(nama.is_empty() && dulu.is_empty()) && nama != dulu).then(|| (f.path.clone(), nama, dulu))
             })
             .collect()
+    }
+
+    /// Foto bernama yang formatnya tidak punya kolom Tags (WebP, BMP, GIF).
+    pub fn tanpa_kolom_tag(&self) -> usize {
+        (0..self.hasil.foto.len()).filter(|&fi| !crate::pindai::bisa_ditag(&self.hasil.foto[fi].path) && !self.nama_foto(fi).is_empty()).count()
     }
 
     /// Jumlah foto yang punya minimal satu nama.

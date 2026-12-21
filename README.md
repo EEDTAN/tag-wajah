@@ -18,7 +18,7 @@ Setelah itu kamu cukup mengetik <code>tag:Mama</code> di File Explorer untuk men
 
 Foto keluarga biasanya menumpuk ribuan dalam satu folder. Mencari foto yang ada Nenek atau foto Ayah bersama Ibu berarti membuka satu per satu.
 
-Windows sebenarnya punya kolom Tags di setiap foto JPG (klik kanan → Properties → Details → Tags), dan File Explorer bisa mencari isinya. Masalahnya, mengisi kolom itu satu per satu untuk ribuan foto jelas tidak mungkin. Tag Wajah mengerjakan bagian yang melelahkan itu.
+Windows sebenarnya punya kolom Tags di foto (klik kanan → Properties → Details → Tags), dan File Explorer bisa mencari isinya. Masalahnya, mengisi kolom itu satu per satu untuk ribuan foto jelas tidak mungkin. Tag Wajah mengerjakan bagian yang melelahkan itu.
 
 ## Cara pakai
 
@@ -49,7 +49,8 @@ Kalau nanti kamu menambah foto baru ke folder yang sama dan memindai ulang, waja
 ## Yang perlu diketahui
 
 - **Foto tidak dipindah dan gambarnya tidak diubah.** Yang ditulis hanya kolom Tags. Tanggal "Date modified" file akan berubah karena isinya bertambah.
-- **Hanya JPG.** PNG, HEIC, dan video dilewati karena Windows tidak menyediakan kolom Tags untuk format itu (atau tidak bisa membacanya dengan andal).
+- **Semua jenis foto dipindai:** JPG, PNG, HEIC (foto iPhone), TIFF, WebP, BMP, dan GIF. Video tidak ikut.
+- **Yang bisa diberi tag: JPG, PNG, HEIC, dan TIFF.** WebP, BMP, dan GIF tidak punya kolom Tags di Windows. Wajah di foto itu tetap dikenali dan tetap muncul di aplikasi, tapi namanya tidak bisa ditulis ke file. Panel kanan menunjukkan berapa foto seperti itu.
 - **Tag kamu sendiri aman.** Kalau sebuah foto sudah punya tag buatanmu, tag itu dibiarkan. Aplikasi hanya mengganti nama yang dulu ditulisnya sendiri.
 - **Tag ikut terbawa** saat foto disalin, dikirim lewat WhatsApp sebagai *Dokumen*, atau disimpan di Google Drive, OneDrive, Dropbox, dan sejenisnya. Tag **hilang** kalau foto dikirim lewat WhatsApp sebagai foto biasa, karena WhatsApp mengompres ulang gambarnya.
 - **Semua berjalan di komputermu.** Tidak ada foto yang diunggah ke mana pun. Data nama dan hasil pindai disimpan di `%LOCALAPPDATA%\TagWajah`.

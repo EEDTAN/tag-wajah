@@ -396,6 +396,7 @@ struct Ringkas {
     /// foto yang belum ditulis per nama
     tertunda_nama: HashMap<String, usize>,
     bernama: usize,
+    tanpa_kolom: usize,
 }
 
 struct Lihat {
@@ -510,7 +511,7 @@ impl App {
                     *tertunda_nama.entry(n.clone()).or_default() += 1;
                 }
             }
-            let r = Ringkas { tertunda: rencana.len(), tertunda_nama, bernama: self.album.foto_bernama(), orang };
+            let r = Ringkas { tertunda: rencana.len(), tertunda_nama, bernama: self.album.foto_bernama(), tanpa_kolom: self.album.tanpa_kolom_tag(), orang };
             self.ringkas = Some((self.versi, r));
         }
         &self.ringkas.as_ref().unwrap().1
@@ -922,7 +923,7 @@ impl App {
             .map(|(i, _)| i)
             .collect();
         if tampil.is_empty() {
-            let teks = if self.album.hasil.foto.is_empty() { "Belum ada foto JPG di folder ini." } else { "Tidak ada orang di sini." };
+            let teks = if self.album.hasil.foto.is_empty() { "Belum ada foto di folder ini." } else { "Tidak ada orang di sini." };
             ui.painter().text(area.center_top() + vec2(0.0, 80.0), Align2::CENTER_CENTER, teks, huruf(16.0, 0), TEKS2);
             return;
         }
@@ -1308,11 +1309,17 @@ impl App {
         p.text(kotak.left_top() + vec2(24.0, 22.0), Align2::LEFT_TOP, "Foto yang ada namanya", huruf(14.5, 0), TEKS2);
         p.text(kotak.right_top() + vec2(-24.0, 22.0), Align2::RIGHT_TOP, ribuan(bernama), huruf(15.0, 2), TEKS);
         p.line_segment([kotak.left_top() + vec2(24.0, 52.0), kotak.right_top() + vec2(-24.0, 52.0)], Stroke::new(1.0, PINK_TUA));
-        p.text(kotak.left_top() + vec2(24.0, 64.0), Align2::LEFT_TOP, "Belum ditulis ke tag", huruf(14.5, 0), TEKS2);
+        let label = p.text(kotak.left_top() + vec2(24.0, 64.0), Align2::LEFT_TOP, "Belum ditulis ke tag", huruf(14.5, 0), TEKS2);
+        let tanpa_kolom = self.ringkas().tanpa_kolom;
+        if tanpa_kolom > 0 {
+            let r = p.text(pos2(label.right() + 8.0, label.top() + 2.0), Align2::LEFT_TOP, format!("+{} tanpa kolom tag", ribuan(tanpa_kolom)), huruf(12.5, 0), PUCAT);
+            ui.interact(r, ui.scope_id().with("tanpa_kolom"), Sense::hover())
+                .on_hover_text("Foto WebP, BMP, dan GIF tidak punya kolom Tags di Windows.\nNamanya tetap tersimpan dan bisa dicari di aplikasi ini.");
+        }
         p.text(kotak.left_top() + vec2(24.0, 86.0), Align2::LEFT_TOP, format!("{} foto", ribuan(tertunda)), huruf(30.0, 2), TEKS);
         // tumpukan wajah kecil di kanan (pengganti gambar es krim)
         for (k, (_, wajah, _, _)) in baris.iter().take(3).enumerate().collect::<Vec<_>>().into_iter().rev() {
-            let c = pos2(kotak.right() - 46.0 - k as f32 * 30.0, kotak.bottom() - 40.0);
+            let c = pos2(kotak.right() - 46.0 - k as f32 * 30.0, kotak.bottom() - 36.0);
             let tex = self.pemuat.ambil(Kunci::Wajah(wajah.0, wajah.1), &self.album);
             wajah_bulat(ui, tex.as_ref(), c, 22.0, PINK);
         }

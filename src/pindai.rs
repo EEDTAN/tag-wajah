@@ -6,8 +6,14 @@ use std::path::{Path, PathBuf};
 use crate::data::{Cache, Rekaman, WajahSimpan, simpan_cache};
 use crate::wajah::{Gambar, Mesin, baca};
 
-/// Hanya JPG: format inilah yang kolom Tags-nya bisa ditulis Windows.
-pub const EXT: [&str; 2] = ["jpg", "jpeg"];
+/// Semua jenis foto yang dipindai.
+pub const EXT: [&str; 11] = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp", "bmp", "gif", "jfif"];
+/// Yang kolom Tags-nya bisa ditulis Windows (sudah dicoba). WebP ditolak, BMP/GIF tidak punya kolomnya.
+const EXT_TAG: [&str; 8] = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "jfif"];
+
+pub fn bisa_ditag(p: &Path) -> bool {
+    p.extension().is_some_and(|x| EXT_TAG.iter().any(|e| x.eq_ignore_ascii_case(e)))
+}
 pub const MIN_SKOR: f32 = 0.70; // skor deteksi wajah minimum
 pub const MIN_LEBAR: f32 = 40.0; // lebar wajah minimum (foto dibaca setengah ukuran, jadi 80 piksel asli)
 pub const AMBANG: f32 = 0.45; // kemiripan minimum untuk orang yang sama
@@ -44,7 +50,7 @@ pub struct Hasil {
     pub kelompok: Vec<Kelompok>,
 }
 
-/// Semua foto JPG di folder sampai folder terdalam, urut jalur.
+/// Semua foto di folder sampai folder terdalam, urut jalur.
 pub fn daftar_foto(folder: &Path) -> Vec<PathBuf> {
     let mut hasil = vec![];
     let mut antre = vec![folder.to_path_buf()];

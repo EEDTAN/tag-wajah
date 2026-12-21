@@ -29,8 +29,13 @@ pub fn baca(path: &Path) -> Option<Gambar> {
 /// `sisi` = 0 berarti setengah ukuran asli, seperti `baca`.
 pub fn baca_minimal(path: &Path, sisi: u16) -> Option<Gambar> {
     let data = std::fs::read(path).ok()?;
-    let g = if data.starts_with(&[0xFF, 0xD8]) { baca_jpeg(&data, sisi)? } else { baca_lain(&data)? };
-    Some(putar(g, orientasi(&data)))
+    if data.starts_with(&[0xFF, 0xD8]) {
+        return Some(putar(baca_jpeg(&data, sisi)?, orientasi(&data)));
+    }
+    match baca_lain(&data) {
+        Some(g) => Some(putar(g, orientasi(&data))),
+        None => baca_wic(&data).map(|(g, o)| putar(g, o)),
+    }
 }
 
 fn baca_jpeg(data: &[u8], sisi: u16) -> Option<Gambar> {
@@ -67,6 +72,39 @@ fn baca_lain(data: &[u8]) -> Option<Gambar> {
     let g = Gambar { w: im.width() as usize, h: im.height() as usize, px: im.into_raw() };
     let (w, h) = (g.w.div_ceil(2).max(1), g.h.div_ceil(2).max(1));
     Some(ubah_ukuran(&g, w, h))
+}
+
+/// HEIC dan format lain yang tidak dikenal crate `image`: dibaca lewat pembaca gambar bawaan Windows (WIC).
+/// Hasilnya belum diputar; nilai orientasinya ikut dikembalikan.
+fn baca_wic(data: &[u8]) -> Option<(Gambar, u32)> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    unsafe {
+        // ponytail: COM tidak pernah di-uninit di thread rayon; aman karena thread-nya hidup sepanjang aplikasi
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        // dibaca dari memori, bukan dari file: file tidak terkunci saat tag sedang ditulis
+        let st = f.CreateStream().ok()?;
+        st.InitializeFromMemory(data).ok()?;
+        let dec = f.CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let fr = dec.GetFrame(0).ok()?;
+        let (mut w0, mut h0) = (0, 0);
+        fr.GetSize(&mut w0, &mut h0).ok()?;
+        let (w, h) = (w0.div_ceil(2).max(1), h0.div_ceil(2).max(1));
+        let kecil = f.CreateBitmapScaler().ok()?;
+        kecil.Initialize(&fr, w, h, WICBitmapInterpolationModeFant).ok()?;
+        let conv = f.CreateFormatConverter().ok()?;
+        conv.Initialize(&kecil, &GUID_WICPixelFormat24bppRGB, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let mut px = vec![0u8; (w * h * 3) as usize];
+        conv.CopyPixels(std::ptr::null(), w * 3, &mut px).ok()?;
+        let mut v = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
+        let o = fr
+            .GetMetadataQueryReader()
+            .and_then(|q| q.GetMetadataByName(windows::core::w!("System.Photo.Orientation"), &mut v))
+            .and_then(|_| windows::Win32::System::Com::StructuredStorage::PropVariantToUInt16(&v))
+            .map_or(1, u32::from);
+        Some((Gambar { w: w as usize, h: h as usize, px }, o))
+    }
 }
 
 /// Nilai orientasi EXIF (1 = normal).
