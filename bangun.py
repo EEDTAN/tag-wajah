@@ -1,8 +1,9 @@
 """Bangun installer Windows: python bangun.py -> rilis\\TagWajah-<versi>-Setup.exe
 
-Butuh Rust (cargo), Inno Setup 6, dan Python dengan paket `onnxruntime` sebagai sumber DLL
-(TW_PY, bawaan D:\\pengelompok-wajah-build\\venv-cpu). Isi TW_UJI_FOTO dengan folder foto
-agar hasil build dicoba memindai dulu (--uji).
+Butuh Rust (cargo), Inno Setup 6, dan DLL dari paket `onnxruntime-directml` (versi dengan
+dukungan kartu grafis). TW_ORT = folder berisi onnxruntime.dll dan DirectML.dll, bawaan folder
+onnxruntime\\capi hasil ekstrak wheel-nya di D:\\tag-wajah-build\\dml. Isi TW_UJI_FOTO dengan
+folder foto agar hasil build dicoba memindai dulu (--uji).
 """
 import os
 import re
@@ -12,7 +13,9 @@ import sys
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 versi = re.search(r'^version = "(.+)"', open(os.path.join(DIR, "Cargo.toml"), encoding="utf-8").read(), re.M).group(1)
-py = os.environ.get("TW_PY", r"D:\pengelompok-wajah-build\venv-cpu\Scripts\python.exe")
+capi = os.environ.get("TW_ORT", r"D:\tag-wajah-build\dml\onnxruntime\capi")
+if not os.path.exists(os.path.join(capi, "DirectML.dll")):
+    sys.exit(f"DirectML.dll tidak ada di {capi} (isi TW_ORT)")
 
 subprocess.run(["cargo", "build", "--release"], cwd=DIR, check=True)
 target = os.environ.get("CARGO_TARGET_DIR", os.path.join(DIR, "target"))
@@ -22,8 +25,6 @@ isi = os.path.join(DIR, "build", "TagWajah")
 shutil.rmtree(isi, ignore_errors=True)
 os.makedirs(isi)
 shutil.copy2(os.path.join(target, "release", "TagWajah.exe"), isi)
-capi = subprocess.run([py, "-c", "import onnxruntime,os;print(os.path.join(os.path.dirname(onnxruntime.__file__),'capi'))"],
-                      capture_output=True, text=True, check=True).stdout.strip()
 for f in os.listdir(capi):
     if f.endswith(".dll"):
         shutil.copy2(os.path.join(capi, f), isi)

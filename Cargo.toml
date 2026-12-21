@@ -1,6 +1,6 @@
 [package]
 name = "tag-wajah"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2024"
 
 [[bin]]
@@ -9,7 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray", "std"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray", "std", "directml"] }
 ndarray = "0.17"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "ico", "tiff", "webp", "bmp", "gif"] }
 jpeg-decoder = "0.3"

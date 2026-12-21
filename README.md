@@ -23,7 +23,7 @@ Windows sebenarnya punya kolom Tags di foto (klik kanan → Properties → Detai
 ## Cara pakai
 
 1. Buka aplikasi, klik **Pilih folder foto**. Foto di dalam subfolder ikut dibaca.
-2. Tunggu sampai pemindaian selesai. Wajah yang mirip dikumpulkan dalam satu kartu. Pemindaian pertama memang lama, kira-kira 10–15 menit untuk 1.000 foto. Pemindaian berikutnya hanya membaca foto baru.
+2. Tunggu sampai pemindaian selesai. Wajah yang mirip dikumpulkan dalam satu kartu. Kalau komputermu punya kartu grafis (NVIDIA, AMD, atau Intel), aplikasi memakainya dan pemindaian pertama kira-kira 3–4 menit untuk 1.000 foto. Tanpa kartu grafis, prosesor yang bekerja dan waktunya bisa 10–15 menit. Pemindaian berikutnya hanya membaca foto baru.
 3. Ketik nama di kartu **Siapa ini?**, lalu tekan Enter.
 4. Klik **Tulis ke tag foto** di panel kanan. Nama-nama masuk ke kolom Tags setiap foto.
 5. Di File Explorer, buka folder fotonya lalu ketik `tag:Mama` di kotak pencarian.
@@ -69,7 +69,7 @@ Unduh `TagWajah-x.y.z-Setup.exe` dari halaman [Releases](https://github.com/EEDT
 
 ## Membangun sendiri
 
-Butuh Rust, Inno Setup 6, dan Python dengan paket `onnxruntime` (sumber DLL-nya).
+Butuh Rust, Inno Setup 6, dan DLL dari paket Python `onnxruntime-directml`. Unduh wheel-nya (`pip download onnxruntime-directml --no-deps`), buka sebagai zip, lalu arahkan `TW_ORT` ke folder `onnxruntime\capi` di dalamnya.
 
 ```
 cargo test --release

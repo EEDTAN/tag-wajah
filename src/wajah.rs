@@ -180,6 +180,8 @@ pub struct Wajah {
 pub const FILE_MODEL: [&str; 2] = ["det_10g.onnx", "w600k_r50.onnx"];
 /// Dua ukuran: 640 untuk wajah besar, 1024 untuk wajah kecil di foto ramai.
 const UKURAN_DET: [usize; 2] = [640, 1024];
+/// jumlah wajah yang dibuat sidiknya dalam satu kali jalan di kartu grafis (di prosesor satu per satu lebih cepat)
+const SIDIK_SEKALIGUS: usize = 4;
 /// Tepi hitam di sekeliling foto (bagian sisi terpanjang), supaya wajah yang terpotong pinggir foto tetap terdeteksi.
 const TEPI_DET: f32 = 0.1;
 /// Pendeteksi badan orang YOLOX-S (COCO, kelas 0 = orang), untuk orang yang wajahnya tidak terlihat.
@@ -192,9 +194,11 @@ const ARCFACE: [[f32; 2]; 5] =
     [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
 
 pub struct Mesin {
-    det: Session,
+    /// satu sesi per ukuran di UKURAN_DET: DirectML butuh ukuran masukan yang tetap
+    det: Vec<Session>,
     rec: Session,
     orang: Session,
+    sekaligus: usize,
 }
 
 /// Folder berisi onnxruntime.dll: di samping .exe.
@@ -216,15 +220,49 @@ fn siapkan_ort() -> Result<(), String> {
     .clone()
 }
 
-fn sesi(file: &Path) -> Result<Session, String> {
+/// `ukuran`: kunci dimensi bebas model (tinggi dan lebar "?" di det_10g, jumlah wajah "None" di w600k_r50).
+/// `gpu`: pakai kartu grafis lewat DirectML (NVIDIA/AMD/Intel).
+fn sesi(file: &Path, ukuran: Option<(&str, usize)>, gpu: bool) -> Result<Session, String> {
     let mut b = Session::builder(ENV.get().expect("onnxruntime belum dimuat")).map_err(|e| e.to_string())?;
+    if gpu {
+        use ort::ep::directml::{DirectML, PerformancePreference};
+        b = b
+            .with_memory_pattern(false)
+            .and_then(|b| b.with_execution_providers([DirectML::default().with_performance_preference(PerformancePreference::HighPerformance).build()]))
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some((nama, s)) = ukuran {
+        b = b.with_dimension_override(nama, s as i64).map_err(|e| e.to_string())?;
+    }
     b.commit_from_file(file).map_err(|e| e.to_string())
 }
 
 impl Mesin {
+    /// Kartu grafis dulu; kalau gagal dimuat atau gagal dicoba, pakai prosesor. TW_CPU=1 memaksa prosesor.
     pub fn muat(model: &Path, model_orang: &Path) -> Result<Mesin, String> {
         siapkan_ort()?;
-        Ok(Mesin { det: sesi(&model.join(FILE_MODEL[0]))?, rec: sesi(&model.join(FILE_MODEL[1]))?, orang: sesi(model_orang)? })
+        if std::env::var_os("TW_CPU").is_none()
+            && let Ok(m) = Self::buat(model, model_orang, true).and_then(|mut m| m.coba().map(|_| m))
+        {
+            return Ok(m);
+        }
+        Self::buat(model, model_orang, false)
+    }
+
+    fn buat(model: &Path, model_orang: &Path, gpu: bool) -> Result<Mesin, String> {
+        let det = UKURAN_DET.iter().map(|&s| sesi(&model.join(FILE_MODEL[0]), Some(("?", s)), gpu)).collect::<Result<_, _>>()?;
+        let sekaligus = if gpu { SIDIK_SEKALIGUS } else { 1 };
+        let rec = sesi(&model.join(FILE_MODEL[1]), Some(("None", sekaligus)), gpu)?;
+        Ok(Mesin { det, rec, orang: sesi(model_orang, None, gpu)?, sekaligus })
+    }
+
+    /// Jalankan ketiga model sekali pada gambar kosong: memastikan kartu grafisnya benar-benar bisa dipakai.
+    fn coba(&mut self) -> Result<(), String> {
+        let g = Gambar { w: 200, h: 150, px: vec![128; 200 * 150 * 3] };
+        self.deteksi(&g).map_err(|e| e.to_string())?;
+        self.orang(&g)?;
+        self.sidik(&g, &[[[70.0, 60.0], [130.0, 60.0], [100.0, 80.0], [75.0, 110.0], [125.0, 110.0]]]).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// Badan orang di gambar (sidik kosong), urut dari skor tertinggi.
@@ -274,8 +312,9 @@ impl Mesin {
     /// Semua wajah di gambar, urut dari skor tertinggi.
     pub fn wajah(&mut self, g: &Gambar) -> Result<Vec<Wajah>, String> {
         let mut hasil = self.deteksi(g).map_err(|e| e.to_string())?;
-        for w in &mut hasil {
-            w.emb = self.sidik(g, &w.kps).map_err(|e| e.to_string())?;
+        let kps: Vec<_> = hasil.iter().map(|w| w.kps).collect();
+        for (w, emb) in hasil.iter_mut().zip(self.sidik(g, &kps).map_err(|e| e.to_string())?) {
+            w.emb = emb;
         }
         Ok(hasil)
     }
@@ -288,15 +327,15 @@ impl Mesin {
             besar.px[a..a + g.w * 3].copy_from_slice(&g.px[y * g.w * 3..(y + 1) * g.w * 3]);
         }
         let mut calon = vec![];
-        for s in UKURAN_DET {
-            calon.extend(self.deteksi_ukuran(&besar, s, tepi as f32)?);
+        for (i, s) in UKURAN_DET.into_iter().enumerate() {
+            calon.extend(self.deteksi_ukuran(i, &besar, s, tepi as f32)?);
         }
         calon.sort_by(|a, b| b.skor.total_cmp(&a.skor));
         Ok(nms(calon))
     }
 
     /// Wajah pada satu ukuran masukan; koordinat dikembalikan ke gambar tanpa tepi.
-    fn deteksi_ukuran(&mut self, g: &Gambar, s: usize, tepi: f32) -> ort::Result<Vec<Wajah>> {
+    fn deteksi_ukuran(&mut self, i: usize, g: &Gambar, s: usize, tepi: f32) -> ort::Result<Vec<Wajah>> {
         let (nw, nh) = if g.h as f32 / g.w as f32 > 1.0 {
             (((s as f32) / (g.h as f32 / g.w as f32)) as usize, s)
         } else {
@@ -314,7 +353,7 @@ impl Mesin {
             }
         }
         let masuk = Tensor::from_array(([1usize, 3, s, s], data))?;
-        let keluar = self.det.run(ort::inputs![masuk])?;
+        let keluar = self.det[i].run(ort::inputs![masuk])?;
         let mut calon: Vec<Wajah> = vec![];
         for (k, langkah) in [8usize, 16, 32].into_iter().enumerate() {
             let (_, skor) = keluar[k].try_extract_tensor::<f32>()?;
@@ -342,19 +381,35 @@ impl Mesin {
         Ok(calon)
     }
 
-    fn sidik(&mut self, g: &Gambar, kps: &[[f32; 2]; 5]) -> ort::Result<Vec<f32>> {
-        let wajah = ratakan(g, kps);
-        let mut data = vec![0f32; 3 * 112 * 112];
-        for i in 0..112 * 112 {
-            for c in 0..3 {
-                data[c * 112 * 112 + i] = (wajah[i * 3 + c] - 127.5) / 127.5;
-            }
+    /// Sidik semua wajah sekaligus dalam satu kali jalan (jauh lebih cepat di kartu grafis).
+    fn sidik(&mut self, g: &Gambar, kps: &[[[f32; 2]; 5]]) -> ort::Result<Vec<Vec<f32>>> {
+        if kps.is_empty() {
+            return Ok(vec![]);
         }
-        let masuk = Tensor::from_array(([1usize, 3, 112, 112], data))?;
-        let keluar = self.rec.run(ort::inputs![masuk])?;
-        let (_, emb) = keluar[0].try_extract_tensor::<f32>()?;
-        let n = emb.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
-        Ok(emb.iter().map(|v| v / n).collect())
+        const SISI: usize = 112 * 112;
+        let mut hasil = Vec::with_capacity(kps.len());
+        let n = self.sekaligus;
+        for bagian in kps.chunks(n) {
+            // jumlah tetap (sisanya nol): DirectML gagal kalau ukuran masukan berubah-ubah
+            let mut data = vec![0f32; n * 3 * SISI];
+            for (k, titik) in bagian.iter().enumerate() {
+                let wajah = ratakan(g, titik);
+                let d = &mut data[k * 3 * SISI..];
+                for i in 0..SISI {
+                    for c in 0..3 {
+                        d[c * SISI + i] = (wajah[i * 3 + c] - 127.5) / 127.5;
+                    }
+                }
+            }
+            let masuk = Tensor::from_array(([n, 3, 112, 112], data))?;
+            let keluar = self.rec.run(ort::inputs![masuk])?;
+            let (_, emb) = keluar[0].try_extract_tensor::<f32>()?;
+            hasil.extend(emb.chunks(emb.len() / n).take(bagian.len()).map(|e| {
+                let n = e.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
+                e.iter().map(|v| v / n).collect::<Vec<f32>>()
+            }));
+        }
+        Ok(hasil)
     }
 }
 
