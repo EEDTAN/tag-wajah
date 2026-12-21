@@ -1,0 +1,77 @@
+<p align="center"><img src="ikon.png" width="96" alt="Ikon Tag Wajah"></p>
+
+<h1 align="center">Tag Wajah</h1>
+
+<p align="center">
+Aplikasi Windows yang mengenali wajah di foto-fotomu, lalu menulis nama orangnya ke kolom <b>Tags</b> di setiap foto.<br>
+Setelah itu kamu cukup mengetik <code>tag:Mama</code> di File Explorer untuk menemukan semua foto Mama.
+</p>
+
+<p align="center">
+<a href="https://github.com/EEDTAN/tag-wajah/releases/latest"><img src="https://img.shields.io/github/v/release/EEDTAN/tag-wajah?label=Unduh&color=5A0A29" alt="Unduh"></a>
+<a href="https://sociabuzz.com/ewrofficial/tribe"><img src="https://img.shields.io/badge/Dukung-Sociabuzz-F9C99A" alt="Dukung lewat Sociabuzz"></a>
+</p>
+
+![Daftar orang](docs/orang.png)
+
+## Kenapa dibuat
+
+Foto keluarga biasanya menumpuk ribuan dalam satu folder. Mencari foto yang ada Nenek atau foto Ayah bersama Ibu berarti membuka satu per satu.
+
+Windows sebenarnya punya kolom Tags di setiap foto JPG (klik kanan → Properties → Details → Tags), dan File Explorer bisa mencari isinya. Masalahnya, mengisi kolom itu satu per satu untuk ribuan foto jelas tidak mungkin. Tag Wajah mengerjakan bagian yang melelahkan itu.
+
+## Cara pakai
+
+1. Buka aplikasi, klik **Pilih folder foto**. Foto di dalam subfolder ikut dibaca.
+2. Tunggu sampai pemindaian selesai. Wajah yang mirip dikumpulkan dalam satu kartu.
+3. Ketik nama di kartu **Siapa ini?**, lalu tekan Enter.
+4. Klik **Tulis ke tag foto** di panel kanan. Nama-nama masuk ke kolom Tags setiap foto.
+5. Di File Explorer, buka folder fotonya lalu ketik `tag:Mama` di kotak pencarian.
+
+Kalau nanti kamu menambah foto baru ke folder yang sama dan memindai ulang, wajah yang sudah pernah diberi nama langsung dikenali.
+
+![Halaman awal](docs/beranda.png)
+
+## Fitur
+
+**Halaman per orang.** Klik kartu seseorang untuk melihat semua fotonya. Kalau ada foto yang salah masuk, arahkan mouse ke foto itu lalu klik **Bukan dia**.
+
+![Halaman satu orang](docs/detail.png)
+
+**Membetulkan langsung di foto.** Klik sebuah foto untuk membukanya besar. Setiap wajah diberi kotak dan label nama. Klik labelnya untuk memilih nama lain, mengetik nama baru, atau menandai wajah itu bukan siapa-siapa.
+
+![Penampil foto](docs/penampil.png)
+
+**Cari foto bersama.** Pilih dua orang atau lebih, dan yang muncul hanya foto yang ada mereka semua.
+
+![Cari foto bersama](docs/cari.png)
+
+## Yang perlu diketahui
+
+- **Foto tidak dipindah dan gambarnya tidak diubah.** Yang ditulis hanya kolom Tags. Tanggal "Date modified" file akan berubah karena isinya bertambah.
+- **Hanya JPG.** PNG, HEIC, dan video dilewati karena Windows tidak menyediakan kolom Tags untuk format itu (atau tidak bisa membacanya dengan andal).
+- **Tag kamu sendiri aman.** Kalau sebuah foto sudah punya tag buatanmu, tag itu dibiarkan. Aplikasi hanya mengganti nama yang dulu ditulisnya sendiri.
+- **Tag ikut terbawa** saat foto disalin, dikirim lewat WhatsApp sebagai *Dokumen*, atau disimpan di Google Drive, OneDrive, Dropbox, dan sejenisnya. Tag **hilang** kalau foto dikirim lewat WhatsApp sebagai foto biasa, karena WhatsApp mengompres ulang gambarnya.
+- **Semua berjalan di komputermu.** Tidak ada foto yang diunggah ke mana pun. Data nama dan hasil pindai disimpan di `%LOCALAPPDATA%\TagWajah`.
+- **Model wajah diunduh sekali** (sekitar 280 MB) saat pertama dipakai, dari rilis resmi [insightface](https://github.com/deepinsight/insightface) (buffalo_l). Model itu berlisensi khusus untuk penggunaan non-komersial.
+
+## Memasang
+
+Unduh `TagWajah-x.y.z-Setup.exe` dari halaman [Releases](https://github.com/EEDTAN/tag-wajah/releases/latest), lalu jalankan. Tidak perlu izin administrator. Butuh Windows 10 atau 11 64-bit.
+
+## Membangun sendiri
+
+Butuh Rust, Inno Setup 6, dan Python dengan paket `onnxruntime` (sumber DLL-nya).
+
+```
+cargo test --release
+python bangun.py
+```
+
+Installer muncul di folder `rilis\`. Gambar layar di README dibuat dari foto kartun buatan `buat_demo.py`, jadi tidak ada wajah sungguhan di repo ini.
+
+Dibuat dengan [egui](https://github.com/emilk/egui), [ONNX Runtime](https://onnxruntime.ai/), dan model wajah dari [insightface](https://github.com/deepinsight/insightface).
+
+## Dukung
+
+Kalau aplikasi ini membantu, kamu bisa mendukung lewat [Sociabuzz](https://sociabuzz.com/ewrofficial/tribe).

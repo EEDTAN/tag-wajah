@@ -1,0 +1,50 @@
+//! Model wajah insightface buffalo_l: diunduh sekali saat pertama dipakai.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+
+use crate::wajah::FILE_MODEL;
+
+const URL_MODEL: &str = "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip";
+
+/// Lokasi yang sama dengan insightface, jadi model yang sudah ada tidak diunduh lagi.
+pub fn folder_model() -> PathBuf {
+    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".insightface").join("models").join("buffalo_l")
+}
+
+pub fn ada() -> bool {
+    FILE_MODEL.iter().all(|f| folder_model().join(f).exists())
+}
+
+/// Unduh lalu ekstrak. Diekstrak ke folder sementara dulu, supaya unduhan yang putus tidak meninggalkan model rusak.
+pub fn unduh(lapor: &dyn Fn(u64, u64)) -> Result<(), String> {
+    let model = folder_model();
+    let induk = model.parent().unwrap();
+    fs::create_dir_all(induk).map_err(|e| e.to_string())?;
+    let part = induk.join("buffalo_l.zip.part");
+    {
+        let mut r = ureq::get(URL_MODEL).header("User-Agent", "TagWajah").call().map_err(|e| e.to_string())?;
+        let total = r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(0);
+        let mut baca = r.body_mut().as_reader();
+        let mut f = fs::File::create(&part).map_err(|e| e.to_string())?;
+        let (mut sudah, mut buf) = (0u64, vec![0u8; 1 << 16]);
+        loop {
+            let n = baca.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            sudah += n as u64;
+            lapor(sudah, total);
+        }
+    }
+    let baru = induk.join("buffalo_l.baru");
+    let _ = fs::remove_dir_all(&baru);
+    let mut z = zip::ZipArchive::new(fs::File::open(&part).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    z.extract(&baru).map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(&model);
+    fs::rename(&baru, &model).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&part);
+    Ok(())
+}
