@@ -28,23 +28,41 @@ pub fn baca(path: &Path) -> Option<Gambar> {
 /// Seperti `baca`, tapi JPEG langsung dibaca kecil (sisi pendek minimal `sisi` piksel) supaya jauh lebih cepat.
 /// `sisi` = 0 berarti setengah ukuran asli, seperti `baca`.
 pub fn baca_minimal(path: &Path, sisi: u16) -> Option<Gambar> {
+    baca_inti(path, sisi, 2)
+}
+
+/// Foto ukuran asli (foto sangat besar tetap dibagi dua supaya memori cukup), untuk sidik wajah yang kecil.
+pub fn baca_penuh(path: &Path) -> Option<Gambar> {
+    baca_inti(path, 0, 1)
+}
+
+/// `bagi`: 1 = ukuran asli, 2 = setengah. `sisi` > 0 menggantikan `bagi` untuk JPEG.
+fn baca_inti(path: &Path, sisi: u16, bagi: u32) -> Option<Gambar> {
     let data = std::fs::read(path).ok()?;
     if data.starts_with(&[0xFF, 0xD8]) {
-        return Some(putar(baca_jpeg(&data, sisi)?, orientasi(&data)));
+        return Some(putar(baca_jpeg(&data, sisi, bagi)?, orientasi(&data)));
     }
-    match baca_lain(&data) {
+    match baca_lain(&data, bagi) {
         Some(g) => Some(putar(g, orientasi(&data))),
-        None => baca_wic(&data).map(|(g, o)| putar(g, o)),
+        None => baca_wic(&data, bagi).map(|(g, o)| putar(g, o)),
     }
 }
 
-fn baca_jpeg(data: &[u8], sisi: u16) -> Option<Gambar> {
+/// Sisi terpanjang foto "ukuran asli" paling besar sekitar ini; di atasnya dibagi dua (foto 50 MP makan 150 MB memori).
+const SISI_PENUH_MAKS: u32 = 5000;
+
+fn bagi_aman(w: u32, h: u32, bagi: u32) -> u32 {
+    if bagi == 1 && w.max(h) > SISI_PENUH_MAKS { 2 } else { bagi }
+}
+
+fn baca_jpeg(data: &[u8], sisi: u16, bagi: u32) -> Option<Gambar> {
     let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(data));
     d.read_info().ok()?;
     let info = d.info()?;
     let (w0, h0) = (info.width, info.height);
     let (w, h) = if sisi == 0 {
-        d.scale(w0.div_ceil(2), h0.div_ceil(2)).ok()?
+        let b = bagi_aman(w0 as u32, h0 as u32, bagi) as u16;
+        d.scale(w0.div_ceil(b), h0.div_ceil(b)).ok()?
     } else {
         // jaga perbandingan: sisi pendek minimal `sisi`
         let k = sisi as f32 / w0.min(h0).max(1) as f32;
@@ -67,16 +85,20 @@ fn baca_jpeg(data: &[u8], sisi: u16) -> Option<Gambar> {
     (px.len() == w * h * 3).then_some(Gambar { w, h, px })
 }
 
-fn baca_lain(data: &[u8]) -> Option<Gambar> {
+fn baca_lain(data: &[u8], bagi: u32) -> Option<Gambar> {
     let im = image::load_from_memory(data).ok()?.to_rgb8();
+    let b = bagi_aman(im.width(), im.height(), bagi) as usize;
     let g = Gambar { w: im.width() as usize, h: im.height() as usize, px: im.into_raw() };
-    let (w, h) = (g.w.div_ceil(2).max(1), g.h.div_ceil(2).max(1));
+    if b == 1 {
+        return Some(g);
+    }
+    let (w, h) = (g.w.div_ceil(b).max(1), g.h.div_ceil(b).max(1));
     Some(ubah_ukuran(&g, w, h))
 }
 
 /// HEIC dan format lain yang tidak dikenal crate `image`: dibaca lewat pembaca gambar bawaan Windows (WIC).
 /// Hasilnya belum diputar; nilai orientasinya ikut dikembalikan.
-fn baca_wic(data: &[u8]) -> Option<(Gambar, u32)> {
+fn baca_wic(data: &[u8], bagi: u32) -> Option<(Gambar, u32)> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::*;
     unsafe {
@@ -90,7 +112,8 @@ fn baca_wic(data: &[u8]) -> Option<(Gambar, u32)> {
         let fr = dec.GetFrame(0).ok()?;
         let (mut w0, mut h0) = (0, 0);
         fr.GetSize(&mut w0, &mut h0).ok()?;
-        let (w, h) = (w0.div_ceil(2).max(1), h0.div_ceil(2).max(1));
+        let b = bagi_aman(w0, h0, bagi);
+        let (w, h) = (w0.div_ceil(b).max(1), h0.div_ceil(b).max(1));
         let kecil = f.CreateBitmapScaler().ok()?;
         kecil.Initialize(&fr, w, h, WICBitmapInterpolationModeFant).ok()?;
         let conv = f.CreateFormatConverter().ok()?;
@@ -180,15 +203,13 @@ pub struct Wajah {
 pub const FILE_MODEL: [&str; 2] = ["det_10g.onnx", "w600k_r50.onnx"];
 /// Dua ukuran: 640 untuk wajah besar, 1024 untuk wajah kecil di foto ramai.
 const UKURAN_DET: [usize; 2] = [640, 1024];
-/// jumlah wajah yang dibuat sidiknya dalam satu kali jalan di kartu grafis (di prosesor satu per satu lebih cepat)
-const SIDIK_SEKALIGUS: usize = 4;
+/// jumlah gambar wajah (asli + cermin) yang dibuat sidiknya dalam satu kali jalan di kartu grafis
+const SIDIK_SEKALIGUS: usize = 8;
 /// Tepi hitam di sekeliling foto (bagian sisi terpanjang), supaya wajah yang terpotong pinggir foto tetap terdeteksi.
 const TEPI_DET: f32 = 0.1;
-/// Pendeteksi badan orang YOLOX-S (COCO, kelas 0 = orang), untuk orang yang wajahnya tidak terlihat.
-pub const FILE_ORANG: &str = "yolox_s.onnx";
-const UKURAN_ORANG: usize = 640;
-pub const AMBANG_ORANG: f32 = 0.5;
 const AMBANG_DET: f32 = 0.5;
+/// Lebar wajah (di foto setengah ukuran) di bawah ini dibuat sidiknya dari foto ukuran asli: 56 = 112 piksel asli, ukuran masukan ArcFace.
+const LEBAR_PAKAI_PENUH: f32 = 56.0;
 const AMBANG_NMS: f32 = 0.4;
 const ARCFACE: [[f32; 2]; 5] =
     [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
@@ -197,7 +218,6 @@ pub struct Mesin {
     /// satu sesi per ukuran di UKURAN_DET: DirectML butuh ukuran masukan yang tetap
     det: Vec<Session>,
     rec: Session,
-    orang: Session,
     sekaligus: usize,
 }
 
@@ -239,82 +259,58 @@ fn sesi(file: &Path, ukuran: Option<(&str, usize)>, gpu: bool) -> Result<Session
 
 impl Mesin {
     /// Kartu grafis dulu; kalau gagal dimuat atau gagal dicoba, pakai prosesor. TW_CPU=1 memaksa prosesor.
-    pub fn muat(model: &Path, model_orang: &Path) -> Result<Mesin, String> {
+    pub fn muat(model: &Path) -> Result<Mesin, String> {
         siapkan_ort()?;
         if std::env::var_os("TW_CPU").is_none()
-            && let Ok(m) = Self::buat(model, model_orang, true).and_then(|mut m| m.coba().map(|_| m))
+            && let Ok(m) = Self::buat(model, true).and_then(|mut m| m.coba().map(|_| m))
         {
             return Ok(m);
         }
-        Self::buat(model, model_orang, false)
+        Self::buat(model, false)
     }
 
-    fn buat(model: &Path, model_orang: &Path, gpu: bool) -> Result<Mesin, String> {
+    fn buat(model: &Path, gpu: bool) -> Result<Mesin, String> {
         let det = UKURAN_DET.iter().map(|&s| sesi(&model.join(FILE_MODEL[0]), Some(("?", s)), gpu)).collect::<Result<_, _>>()?;
-        let sekaligus = if gpu { SIDIK_SEKALIGUS } else { 1 };
+        // di prosesor: asli + cermin dalam satu jalan
+        let sekaligus = if gpu { SIDIK_SEKALIGUS } else { 2 };
         let rec = sesi(&model.join(FILE_MODEL[1]), Some(("None", sekaligus)), gpu)?;
-        Ok(Mesin { det, rec, orang: sesi(model_orang, None, gpu)?, sekaligus })
+        Ok(Mesin { det, rec, sekaligus })
     }
 
-    /// Jalankan ketiga model sekali pada gambar kosong: memastikan kartu grafisnya benar-benar bisa dipakai.
+    /// Jalankan kedua model sekali pada gambar kosong: memastikan kartu grafisnya benar-benar bisa dipakai.
     fn coba(&mut self) -> Result<(), String> {
         let g = Gambar { w: 200, h: 150, px: vec![128; 200 * 150 * 3] };
         self.deteksi(&g).map_err(|e| e.to_string())?;
-        self.orang(&g)?;
         self.sidik(&g, &[[[70.0, 60.0], [130.0, 60.0], [100.0, 80.0], [75.0, 110.0], [125.0, 110.0]]]).map_err(|e| e.to_string())?;
         Ok(())
     }
 
-    /// Badan orang di gambar (sidik kosong), urut dari skor tertinggi.
-    pub fn orang(&mut self, g: &Gambar) -> Result<Vec<Wajah>, String> {
-        self.deteksi_orang(g).map_err(|e| e.to_string())
-    }
-
-    fn deteksi_orang(&mut self, g: &Gambar) -> ort::Result<Vec<Wajah>> {
-        let s = UKURAN_ORANG;
-        let r = (s as f32 / g.w as f32).min(s as f32 / g.h as f32);
-        let (nw, nh) = (((g.w as f32 * r) as usize).clamp(1, s), ((g.h as f32 * r) as usize).clamp(1, s));
-        let kecil = ubah_ukuran(g, nw, nh);
-        // cara YOLOX: gambar di pojok kiri atas, sisanya abu-abu 114, urutan warna BGR, nilai 0-255
-        let mut data = vec![114f32; 3 * s * s];
-        for y in 0..nh {
-            for x in 0..nw {
-                for c in 0..3 {
-                    data[c * s * s + y * s + x] = kecil.px[(y * nw + x) * 3 + 2 - c] as f32;
-                }
-            }
-        }
-        let keluar = self.orang.run(ort::inputs![Tensor::from_array(([1usize, 3, s, s], data))?])?;
-        let (_, o) = keluar[0].try_extract_tensor::<f32>()?;
-        let mut calon = vec![];
-        let mut i = 0;
-        for langkah in [8usize, 16, 32] {
-            let n = s / langkah;
-            for gy in 0..n {
-                for gx in 0..n {
-                    let p = &o[i * 85..i * 85 + 85];
-                    i += 1;
-                    let skor = p[4] * p[5];
-                    if skor < AMBANG_ORANG {
-                        continue;
-                    }
-                    let l = langkah as f32;
-                    let (cx, cy, w, h) = ((p[0] + gx as f32) * l, (p[1] + gy as f32) * l, p[2].exp() * l, p[3].exp() * l);
-                    let bbox = [(cx - w / 2.0) / r, (cy - h / 2.0) / r, (cx + w / 2.0) / r, (cy + h / 2.0) / r];
-                    calon.push(Wajah { bbox, skor, kps: [[0.0; 2]; 5], emb: vec![] });
-                }
-            }
-        }
-        calon.sort_by(|a, b| b.skor.total_cmp(&a.skor));
-        Ok(nms(calon))
-    }
-
-    /// Semua wajah di gambar, urut dari skor tertinggi.
-    pub fn wajah(&mut self, g: &Gambar) -> Result<Vec<Wajah>, String> {
+    /// Semua wajah di gambar `g`, urut dari skor tertinggi.
+    /// Wajah yang lebih sempit dari `LEBAR_PAKAI_PENUH` dibuat sidiknya dari foto ukuran asli (`penuh()`, dibaca kalau perlu saja):
+    /// wajah kecil yang diperbesar dari foto setengah ukuran terlalu buram dan mudah tertukar dengan orang lain.
+    pub fn wajah(&mut self, g: &Gambar, penuh: impl FnOnce() -> Option<Gambar>) -> Result<Vec<Wajah>, String> {
         let mut hasil = self.deteksi(g).map_err(|e| e.to_string())?;
-        let kps: Vec<_> = hasil.iter().map(|w| w.kps).collect();
-        for (w, emb) in hasil.iter_mut().zip(self.sidik(g, &kps).map_err(|e| e.to_string())?) {
-            w.emb = emb;
+        let kecil = |w: &Wajah| w.bbox[2] - w.bbox[0] < LEBAR_PAKAI_PENUH;
+        let besar_foto = if hasil.iter().any(kecil) { penuh().filter(|p| p.w > g.w) } else { None };
+        let (mut biasa, mut dari_penuh) = (vec![], vec![]);
+        for (i, w) in hasil.iter().enumerate() {
+            match &besar_foto {
+                Some(p) if kecil(w) => {
+                    let k = p.w as f32 / g.w as f32;
+                    dari_penuh.push((i, w.kps.map(|[x, y]| [x * k, y * k])));
+                }
+                _ => biasa.push((i, w.kps)),
+            }
+        }
+        let e1 = self.sidik(g, &biasa.iter().map(|x| x.1).collect::<Vec<_>>()).map_err(|e| e.to_string())?;
+        for ((i, _), e) in biasa.iter().zip(e1) {
+            hasil[*i].emb = e;
+        }
+        if let Some(p) = &besar_foto {
+            let e2 = self.sidik(p, &dari_penuh.iter().map(|x| x.1).collect::<Vec<_>>()).map_err(|e| e.to_string())?;
+            for ((i, _), e) in dari_penuh.iter().zip(e2) {
+                hasil[*i].emb = e;
+            }
         }
         Ok(hasil)
     }
@@ -381,32 +377,40 @@ impl Mesin {
         Ok(calon)
     }
 
-    /// Sidik semua wajah sekaligus dalam satu kali jalan (jauh lebih cepat di kartu grafis).
+    /// Sidik semua wajah, beberapa sekaligus dalam satu kali jalan (jauh lebih cepat di kartu grafis).
+    /// Tiap wajah dibaca dua kali, asli dan dicerminkan, lalu dijumlah: sidiknya lebih stabil (cara uji insightface).
     fn sidik(&mut self, g: &Gambar, kps: &[[[f32; 2]; 5]]) -> ort::Result<Vec<Vec<f32>>> {
         if kps.is_empty() {
             return Ok(vec![]);
         }
         const SISI: usize = 112 * 112;
         let mut hasil = Vec::with_capacity(kps.len());
-        let n = self.sekaligus;
-        for bagian in kps.chunks(n) {
+        let n = self.sekaligus; // genap: pasangan asli + cermin
+        for bagian in kps.chunks(n / 2) {
             // jumlah tetap (sisanya nol): DirectML gagal kalau ukuran masukan berubah-ubah
             let mut data = vec![0f32; n * 3 * SISI];
             for (k, titik) in bagian.iter().enumerate() {
                 let wajah = ratakan(g, titik);
-                let d = &mut data[k * 3 * SISI..];
-                for i in 0..SISI {
-                    for c in 0..3 {
-                        d[c * SISI + i] = (wajah[i * 3 + c] - 127.5) / 127.5;
+                for cermin in [false, true] {
+                    let d = &mut data[(2 * k + cermin as usize) * 3 * SISI..];
+                    for y in 0..112 {
+                        for x in 0..112 {
+                            let sx = if cermin { 111 - x } else { x };
+                            for c in 0..3 {
+                                d[c * SISI + y * 112 + x] = (wajah[(y * 112 + sx) * 3 + c] - 127.5) / 127.5;
+                            }
+                        }
                     }
                 }
             }
             let masuk = Tensor::from_array(([n, 3, 112, 112], data))?;
             let keluar = self.rec.run(ort::inputs![masuk])?;
             let (_, emb) = keluar[0].try_extract_tensor::<f32>()?;
-            hasil.extend(emb.chunks(emb.len() / n).take(bagian.len()).map(|e| {
-                let n = e.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
-                e.iter().map(|v| v / n).collect::<Vec<f32>>()
+            let d = emb.len() / n;
+            hasil.extend((0..bagian.len()).map(|k| {
+                let e: Vec<f32> = (0..d).map(|j| emb[2 * k * d + j] + emb[(2 * k + 1) * d + j]).collect();
+                let m = e.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
+                e.iter().map(|v| v / m).collect::<Vec<f32>>()
             }));
         }
         Ok(hasil)

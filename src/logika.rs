@@ -243,7 +243,7 @@ mod tes {
     use crate::pindai::{Foto, Kelompok, WajahFoto};
 
     fn album() -> Album {
-        let w = |kel| WajahFoto { bbox: [0.0, 0.0, 50.0, 50.0], kel, badan: false };
+        let w = |kel| WajahFoto { bbox: [0.0, 0.0, 50.0, 50.0], kel };
         let foto = vec![
             Foto { path: "a.jpg".into(), wajah: vec![w(Some(0)), w(Some(1))] },
             Foto { path: "b.jpg".into(), wajah: vec![w(Some(0))] },

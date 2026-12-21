@@ -75,11 +75,14 @@ pub struct Rekaman {
 
 pub type Cache = HashMap<String, Rekaman>;
 
-/// v2 (1.2.0): deteksi dua ukuran + badan orang. Cache lama dibuang supaya semua foto dipindai ulang.
-const FILE_CACHE: &str = "cache2.bin";
+/// v3 (1.2.8): tanpa badan orang, sidik wajah kecil dari foto ukuran asli, sidik asli + cermin.
+/// Cache lama dibuang supaya semua foto dipindai ulang.
+const FILE_CACHE: &str = "cache3.bin";
 
 pub fn muat_cache() -> Cache {
-    let _ = fs::remove_file(folder_data().join("cache.bin"));
+    for lama in ["cache.bin", "cache2.bin"] {
+        let _ = fs::remove_file(folder_data().join(lama));
+    }
     fs::read(folder_data().join(FILE_CACHE)).ok().and_then(|b| bincode::deserialize(&b).ok()).unwrap_or_default()
 }
 

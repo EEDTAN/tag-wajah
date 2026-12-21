@@ -567,7 +567,7 @@ impl App {
                 if !crate::model::ada() {
                     crate::model::unduh(&|a, b| kirim(Pesan::Unduh(a, b)))?;
                 }
-                let mut mesin = crate::wajah::Mesin::muat(&crate::model::folder_model(), &crate::model::model_orang())?;
+                let mut mesin = crate::wajah::Mesin::muat(&crate::model::folder_model())?;
                 crate::pindai::pindai(&folder, &mut mesin, &kirim, &mut cache)
             })();
             match hasil {
@@ -727,7 +727,7 @@ impl App {
             let mut wajah = vec![];
             for (wi, x) in f.wajah.iter().enumerate() {
                 kelompok[x.orang].anggota.push((fi, wi));
-                wajah.push(WajahFoto { bbox: x.bbox, kel: Some(x.orang), badan: false });
+                wajah.push(WajahFoto { bbox: x.bbox, kel: Some(x.orang) });
             }
             foto.push(Foto { path: folder.join(&f.file), wajah });
         }
@@ -1076,7 +1076,7 @@ impl App {
             Siapa::Nama(n) => (n.clone(), format!("ada di {} foto", ribuan(jumlah))),
             Siapa::Kelompok(k) => {
                 let ket = if self.album.hasil.kelompok[*k].cent.is_empty() {
-                    if self.album.hasil.foto[wajah.0].wajah[wajah.1].badan { "wajahnya tidak terlihat".to_string() } else { "wajah kurang jelas".to_string() }
+                    "wajah kurang jelas".to_string()
                 } else {
                     format!("ada di {} foto", ribuan(jumlah))
                 };
@@ -1494,7 +1494,7 @@ impl App {
                     p.rect_stroke(kr, 10.0, Stroke::new(2.5, warna), StrokeKind::Outside);
                     let teks = nama.clone().unwrap_or_else(|| "Siapa?".into());
                     let lebar = p.layout_no_wrap(teks.clone(), huruf(14.0, 1), TEKS).size().x + 26.0;
-                    // label di bawah kotak, tapi tetap di dalam foto (kotak badan bisa setinggi foto)
+                    // label di bawah kotak, tapi tetap di dalam foto
                     let lr = Rect::from_center_size(pos2(kr.center().x, (kr.bottom() + 22.0).min(gr.bottom() - 24.0)), vec2(lebar, 30.0));
                     let resp = ui.interact(lr, Id::unique(("label", wi)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     let h = ui.ctx().animate_bool(resp.id, resp.hovered() || l.menu == Some(wi));

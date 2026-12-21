@@ -1,42 +1,28 @@
-//! Model wajah insightface buffalo_l dan pendeteksi orang YOLOX-S: diunduh sekali saat pertama dipakai.
+//! Model wajah insightface buffalo_l: diunduh sekali saat pertama dipakai.
 
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
-use crate::wajah::{FILE_MODEL, FILE_ORANG};
+use crate::wajah::FILE_MODEL;
 
 const URL_MODEL: &str = "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip";
-const URL_ORANG: &str = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx";
 
 /// Lokasi yang sama dengan insightface, jadi model yang sudah ada tidak diunduh lagi.
 pub fn folder_model() -> PathBuf {
     PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".insightface").join("models").join("buffalo_l")
 }
 
-pub fn model_orang() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("TagWajah").join("model").join(FILE_ORANG)
-}
-
-fn ada_wajah() -> bool {
-    FILE_MODEL.iter().all(|f| folder_model().join(f).exists())
-}
-
 pub fn ada() -> bool {
-    ada_wajah() && model_orang().exists()
+    // model badan orang (YOLOX, sampai versi 1.2.7) tidak dipakai lagi
+    let _ = fs::remove_dir_all(PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("TagWajah").join("model"));
+    FILE_MODEL.iter().all(|f| folder_model().join(f).exists())
 }
 
 /// Unduh model yang belum ada. Unduhan ditulis ke file .part dulu, supaya unduhan yang putus tidak meninggalkan model rusak.
 pub fn unduh(lapor: &dyn Fn(u64, u64)) -> Result<(), String> {
-    if !ada_wajah() {
+    if !ada() {
         unduh_wajah(lapor)?;
-    }
-    let orang = model_orang();
-    if !orang.exists() {
-        fs::create_dir_all(orang.parent().unwrap()).map_err(|e| e.to_string())?;
-        let part = orang.with_extension("part");
-        ambil(URL_ORANG, &part, lapor)?;
-        fs::rename(&part, &orang).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
