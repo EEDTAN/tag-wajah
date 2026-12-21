@@ -240,21 +240,31 @@ pub fn kenali(cent: &[f32], contoh: &HashMap<String, Vec<Vec<f32>>>) -> Option<S
 }
 
 /// Potongan wajah persegi (RGB) dengan sedikit ruang di sekitarnya.
+/// Seberapa luas sekitar wajah yang ikut dipotong (kali sisi terpanjang wajah). Cukup luas untuk kartu persegi panjang.
+pub const LUAS_POTONG: f32 = 2.6;
+
+/// Potongan persegi dengan wajah tepat di tengah. Bagian yang keluar dari foto diisi warna polos.
 pub fn potong(g: &Gambar, bbox: &[f32; 4], ukuran: usize) -> Gambar {
-    let pad = (bbox[2] - bbox[0]) * 0.35;
     let cx = (bbox[0] + bbox[2]) / 2.0;
     let cy = (bbox[1] + bbox[3]) / 2.0;
-    let sisi = (bbox[2] - bbox[0]).max(bbox[3] - bbox[1]) + pad * 2.0;
-    let x1 = (cx - sisi / 2.0).max(0.0) as usize;
-    let y1 = (cy - sisi / 2.0).max(0.0) as usize;
-    let x2 = ((cx + sisi / 2.0) as usize).min(g.w).max(x1 + 1);
-    let y2 = ((cy + sisi / 2.0) as usize).min(g.h).max(y1 + 1);
-    let (w, h) = (x2 - x1, y2 - y1);
-    let mut px = Vec::with_capacity(w * h * 3);
-    for y in y1..y2 {
-        px.extend_from_slice(&g.px[(y * g.w + x1) * 3..(y * g.w + x2) * 3]);
+    let sisi = ((bbox[2] - bbox[0]).max(bbox[3] - bbox[1]) * LUAS_POTONG).max(1.0);
+    let langkah = sisi / ukuran as f32;
+    let (x0, y0) = (cx - sisi / 2.0, cy - sisi / 2.0);
+    // ambil langsung ke ukuran akhir (titik terdekat); cukup halus karena gambar sumber sudah setengah ukuran
+    let mut px = Vec::with_capacity(ukuran * ukuran * 3);
+    for j in 0..ukuran {
+        let y = y0 + (j as f32 + 0.5) * langkah;
+        for i in 0..ukuran {
+            let x = x0 + (i as f32 + 0.5) * langkah;
+            if x < 0.0 || y < 0.0 || x >= g.w as f32 || y >= g.h as f32 {
+                px.extend_from_slice(&[236, 214, 214]);
+            } else {
+                let k = (y as usize * g.w + x as usize) * 3;
+                px.extend_from_slice(&g.px[k..k + 3]);
+            }
+        }
     }
-    crate::wajah::ubah_ukuran(&Gambar { w, h, px }, ukuran, ukuran)
+    Gambar { w: ukuran, h: ukuran, px }
 }
 
 #[cfg(test)]

@@ -33,6 +33,9 @@ const PUCAT: Color32 = w(0xA8959C);
 const PINK_TEKS: Color32 = w(0xE8BFCB);
 
 const LEBAR_PANEL: f32 = 380.0;
+/// Skala kartu orang untuk ukuran besar, sedang, kecil.
+const SKALA_KARTU: [f32; 3] = [1.0, 0.78, 0.58];
+
 /// Wajah yang muncul sekali pun tetap ditampilkan, supaya setiap orang bisa diberi nama.
 const MIN_WAJAH: usize = 1;
 
@@ -86,6 +89,22 @@ pub fn pasang_gaya(ctx: &egui::Context) {
     v.selection.stroke = Stroke::new(1.0, MARUN);
     v.text_cursor.stroke = Stroke::new(2.0, MARUN);
     ctx.set_visuals(v);
+    // batang scroll lebar dan selalu terlihat
+    ctx.all_styles_mut(|s| {
+        s.spacing.scroll = egui::style::ScrollStyle {
+            bar_width: 12.0,
+            handle_min_length: 48.0,
+            bar_inner_margin: 6.0,
+            foreground_color: true,
+            dormant_background_opacity: 0.35,
+            active_background_opacity: 0.5,
+            interact_background_opacity: 0.6,
+            dormant_handle_opacity: 0.45,
+            active_handle_opacity: 0.65,
+            interact_handle_opacity: 0.85,
+            ..egui::style::ScrollStyle::solid()
+        };
+    });
 }
 
 // ---------------- gambar kecil di latar belakang ----------------
@@ -145,7 +164,7 @@ impl Pemuat {
                         }
                         jadi(crate::wajah::ubah_ukuran(&crate::wajah::Gambar { w: s, h: s, px }, 260, 260))
                     }),
-                    Kunci::Wajah(..) => crate::wajah::baca(&path).zip(bbox).map(|(g, b)| jadi(crate::pindai::potong(&g, &b, 220))),
+                    Kunci::Wajah(..) => crate::wajah::baca(&path).zip(bbox).map(|(g, b)| jadi(crate::pindai::potong(&g, &b, 320))),
                     Kunci::Penuh(_) => crate::wajah::baca(&path).map(jadi),
                 };
                 let _ = tx.send((k, img));
@@ -348,12 +367,34 @@ fn wajah_bulat(ui: &Ui, tex: Option<&TextureHandle>, c: Pos2, rad: f32, cincin: 
     let r = Rect::from_center_size(c, vec2(rad * 2.0, rad * 2.0));
     match tex {
         Some(t) => {
-            egui::Image::new((t.id(), r.size())).corner_radius(CornerRadius::same(rad.min(127.0) as u8)).paint_at(ui, r);
+            let uv = Rect::from_center_size(pos2(0.5, 0.5), vec2(ZOOM_WAJAH, ZOOM_WAJAH));
+            egui::Image::new((t.id(), r.size())).uv(uv).corner_radius(CornerRadius::same(rad.min(127.0) as u8)).paint_at(ui, r);
         }
         None => {
             p.circle_filled(c, rad, PINK_TUA);
         }
     }
+}
+
+/// Potongan wajah mencakup sekitar wajah yang lebar (`pindai::LUAS_POTONG`); bagian tengah ini yang tampil di lingkaran.
+const ZOOM_WAJAH: f32 = 1.7 / crate::pindai::LUAS_POTONG;
+
+/// Wajah dalam kotak bersudut tumpul seukuran `r`, dipotong dari tengah supaya tidak gepeng.
+/// `tertutup` = tinggi bagian bawah yang tertutup pita nama: wajah diletakkan di tengah bagian yang terlihat.
+fn wajah_kotak(ui: &Ui, tex: Option<&TextureHandle>, r: Rect, sudut: f32, tertutup: f32) {
+    let Some(t) = tex else {
+        ui.painter().rect_filled(r, sudut, PINK_TUA);
+        return;
+    };
+    let rasio = r.height() / r.width();
+    let (mut w, mut h) = if rasio >= 1.0 { (ZOOM_WAJAH, ZOOM_WAJAH * rasio) } else { (ZOOM_WAJAH / rasio, ZOOM_WAJAH) };
+    let lebih = w.max(h);
+    if lebih > 1.0 {
+        w /= lebih;
+        h /= lebih;
+    }
+    let uv = Rect::from_center_size(pos2(0.5, 0.5 + tertutup / 2.0 / r.height() * h), vec2(w, h));
+    egui::Image::new((t.id(), r.size())).uv(uv).corner_radius(CornerRadius::same(sudut.min(127.0) as u8)).paint_at(ui, r);
 }
 
 /// Ui anak di kotak tertentu tanpa menggeser kursor tata letak induknya.
@@ -439,15 +480,12 @@ pub struct App {
     versi: u64,
     ringkas: Option<(u64, Ringkas)>,
     demo: Option<Demo>,
-    /// kelompok tanpa nama yang disembunyikan lewat tombol X; tidak disimpan, kosong lagi setelah memindai
-    sembunyi: HashSet<usize>,
 }
 
 /// Yang diminta lewat kartu orang.
 enum AksiKartu {
     Buka,
     Nama(String),
-    Sembunyi,
 }
 
 struct Demo {
@@ -477,7 +515,6 @@ impl App {
             versi: 0,
             ringkas: None,
             demo: None,
-            sembunyi: HashSet::new(),
         };
         if let Ok(d) = std::env::var("TW_DEMO") {
             app.muat_demo(&PathBuf::from(d));
@@ -522,8 +559,7 @@ impl App {
 
     fn ringkas(&mut self) -> &Ringkas {
         if self.ringkas.as_ref().is_none_or(|(v, _)| *v != self.versi) {
-            let mut orang = self.album.orang(MIN_WAJAH);
-            orang.retain(|o| !matches!(o.siapa, Siapa::Kelompok(k) if self.sembunyi.contains(&k)));
+            let orang = self.album.orang(MIN_WAJAH);
             let rencana = self.album.rencana_tag();
             let mut tertunda_nama: HashMap<String, usize> = HashMap::new();
             for (_, nama, dulu) in &rencana {
@@ -593,7 +629,6 @@ impl App {
                     self.cache = Some(cache);
                     self.pemuat.kosongkan();
                     self.isian.clear();
-                    self.sembunyi.clear();
                     self.halaman = Halaman::Orang;
                     self.proses = None;
                     self.rx_pindai = None;
@@ -729,7 +764,7 @@ impl App {
         self.versi += 1;
     }
 
-    /// TW_HALAMAN=beranda|cari|detail, TW_CARI, TW_DETAIL, TW_LIHAT, TW_MENU, TW_SARING, TW_PROSES, TW_TOAST, TW_SEMBUNYI=<kelompok,…>.
+    /// TW_HALAMAN=beranda|cari|detail, TW_CARI, TW_DETAIL, TW_LIHAT, TW_MENU, TW_SARING, TW_PROSES, TW_TOAST, TW_BENTUK=kotak|tinggi, TW_UKURAN=0|1|2.
     fn terapkan_hook(&mut self) {
         let v = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
         match v("TW_HALAMAN").as_deref() {
@@ -761,9 +796,11 @@ impl App {
         if let Some(n) = v("TW_PROSES").and_then(|s| s.parse().ok()) {
             self.proses = Some(Proses { judul: "Membaca wajah di foto…".into(), n, total: 1292, unduh: None });
         }
-        if let Some(t) = v("TW_SEMBUNYI") {
-            self.sembunyi.extend(t.split(',').filter_map(|k| k.parse::<usize>().ok()));
-            self.versi += 1;
+        if let Some(t) = v("TW_BENTUK") {
+            self.album.simpan.kartu_tinggi = t == "tinggi";
+        }
+        if let Some(u) = v("TW_UKURAN").and_then(|u| u.parse().ok()) {
+            self.album.simpan.kartu_ukuran = u;
         }
         if let Some(t) = v("TW_TOAST") {
             self.toast = Some((t, 0.0));
@@ -875,29 +912,58 @@ impl App {
 
     // ---------------- halaman orang ----------------
 
+    /// Satu baris judul ramping: judul + folder di kiri, pilihan kartu dan tombol folder di kanan.
     fn kepala(&mut self, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
         let x = r.left() + 40.0;
-        let g1 = p.text(pos2(x, r.top() + 34.0), Align2::LEFT_TOP, "Kenali ", huruf(32.0, 0), TEKS);
-        p.text(g1.right_top(), Align2::LEFT_TOP, "wajahnya,", huruf(32.0, 2), TEKS);
-        p.text(pos2(x, r.top() + 74.0), Align2::LEFT_TOP, "tulis namanya", huruf(32.0, 0), TEKS);
-        // folder + tombol ganti
+        let g1 = p.text(pos2(x, r.top() + 24.0), Align2::LEFT_TOP, "Kenali ", huruf(24.0, 0), TEKS);
+        let g2 = p.text(g1.right_top(), Align2::LEFT_TOP, "wajahnya, ", huruf(24.0, 2), TEKS);
+        p.text(g2.right_top(), Align2::LEFT_TOP, "tulis namanya", huruf(24.0, 0), TEKS);
         let folder = self.album.simpan.folder.as_ref().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
         let jumlah = format!("{}  ·  {} foto", folder, ribuan(self.album.hasil.foto.len()));
-        let mut job = egui::text::LayoutJob::simple_singleline(jumlah, huruf(14.0, 0), TEKS2);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 420.0);
-        let gal = p.layout_job(job);
-        p.galley(pos2(x, r.top() + 128.0), gal, TEKS2);
-        // lingkaran folder di kanan atas (seperti foto profil di gambar contoh)
-        let c = pos2(r.right() - 74.0, r.top() + 72.0);
-        let resp = ui.interact(Rect::from_center_size(c, vec2(76.0, 76.0)), Id::unique("ganti-folder"), Sense::click()).on_hover_text("Ganti folder foto");
+        let mut job = egui::text::LayoutJob::simple_singleline(jumlah, huruf(13.0, 0), TEKS2);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 340.0);
+        p.galley(pos2(x, r.top() + 58.0), p.layout_job(job), TEKS2);
+        // tombol ganti folder
+        let c = pos2(r.right() - 60.0, r.top() + 48.0);
+        let resp = ui.interact(Rect::from_center_size(c, vec2(50.0, 50.0)), Id::unique("ganti-folder"), Sense::click()).on_hover_text("Ganti folder foto");
         let h = ui.ctx().animate_bool(resp.id, resp.hovered());
-        bayangan(&p, Rect::from_center_size(c, vec2(70.0, 70.0)), 35.0, 0.5 + h);
-        p.circle_filled(c, 36.0, PEACH.lerp_to_gamma(PINK_TUA, h));
-        ikon(&p, c, 26.0, Ikon::Folder, MARUN);
-        p.text(c + vec2(-52.0, 0.0), Align2::RIGHT_CENTER, "Ganti folder", huruf(14.0, 1), if h > 0.0 { MARUN } else { TEKS2 });
+        bayangan(&p, Rect::from_center_size(c, vec2(46.0, 46.0)), 23.0, 0.4 + h);
+        p.circle_filled(c, 24.0, PEACH.lerp_to_gamma(PINK_TUA, h));
+        ikon(&p, c, 18.0, Ikon::Folder, MARUN);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.pilih_folder();
+        }
+        // bentuk dan ukuran kartu
+        let mut kanan = c.x - 44.0;
+        let tombol = |ui: &mut Ui, kanan: &mut f32, nama: &str, pilih: bool, gambar: &dyn Fn(&egui::Painter, Pos2, Color32)| -> bool {
+            let b = Rect::from_center_size(pos2(*kanan - 17.0, c.y), vec2(34.0, 34.0));
+            *kanan -= 40.0;
+            let t = ui.interact(b, Id::unique(("gaya", nama)), Sense::click()).on_hover_text(nama).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let h = ui.ctx().animate_bool(t.id, t.hovered());
+            let p = ui.painter();
+            p.rect_filled(b, 10.0, if pilih { PINK_TUA } else { KRIM.lerp_to_gamma(PINK, 0.5 + h * 0.5) });
+            gambar(p, b.center(), if pilih { MARUN } else { TEKS2 });
+            t.clicked()
+        };
+        let ukuran = self.album.simpan.kartu_ukuran;
+        for (u, nama, sisi) in [(2u8, "Ukuran kecil", 8.0), (1, "Ukuran sedang", 12.0), (0, "Ukuran besar", 16.0)] {
+            if tombol(ui, &mut kanan, nama, ukuran == u, &|p, c, w| {
+                p.rect_filled(Rect::from_center_size(c, vec2(sisi, sisi)), 2.5, w);
+            }) {
+                self.album.simpan.kartu_ukuran = u;
+                self.berubah();
+            }
+        }
+        kanan -= 10.0;
+        let tinggi = self.album.simpan.kartu_tinggi;
+        for (t, nama, ukur) in [(true, "Kartu persegi panjang", vec2(11.0, 17.0)), (false, "Kartu kotak", vec2(15.0, 15.0))] {
+            if tombol(ui, &mut kanan, nama, tinggi == t, &|p, c, w| {
+                p.rect_stroke(Rect::from_center_size(c, ukur), 3.0, Stroke::new(2.0, w), egui::StrokeKind::Inside);
+            }) {
+                self.album.simpan.kartu_tinggi = t;
+                self.berubah();
+            }
         }
     }
 
@@ -909,7 +975,7 @@ impl App {
             (b, r.orang.len() - b, r.tanpa_nama.len())
         };
         // pil saring
-        let baris = Rect::from_min_size(pos2(r.left() + 40.0, r.top() + 168.0), vec2(r.width() - 80.0, 46.0));
+        let baris = Rect::from_min_size(pos2(r.left() + 40.0, r.top() + 90.0), vec2(r.width() - 80.0, 46.0));
         // jendela sempit: tulisan pil dipendekkan supaya muat satu baris
         let pendek = baris.width() < 780.0;
         di(ui, baris, |ui| {
@@ -933,20 +999,13 @@ impl App {
                 }
             });
         });
-        let p = ui.painter();
-        let judul_y = r.top() + 248.0;
-        let judul = if self.saring == Saring::TanpaNama { "Foto yang belum ada namanya" } else { "Orang di foto-fotomu" };
-        p.text(pos2(r.left() + 40.0, judul_y), Align2::LEFT_CENTER, judul, huruf(22.0, 0), TEKS);
-        let ket = match self.saring {
-            Saring::Semua => "klik kartu untuk melihat fotonya",
-            Saring::Belum => "ketik nama lalu tekan Enter",
-            Saring::Sudah => "nama sama = satu orang",
-            Saring::TanpaNama => "ada orang terlewat? buka fotonya, lalu klik Tambah nama",
-        };
-        p.text(pos2(r.right() - 40.0, judul_y), Align2::RIGHT_CENTER, ket, huruf(14.0, 0), PUCAT);
-
-        let area = Rect::from_min_max(pos2(r.left() + 28.0, judul_y + 26.0), pos2(r.right() - 16.0, r.bottom() - 12.0));
+        let mut atas = r.top() + 150.0;
         let saring = self.saring;
+        if saring == Saring::TanpaNama {
+            ui.painter().text(pos2(r.left() + 40.0, atas + 8.0), Align2::LEFT_CENTER, "Ada orang terlewat? Buka fotonya, lalu klik Tambah nama.", huruf(14.0, 0), TEKS2);
+            atas += 26.0;
+        }
+        let area = Rect::from_min_max(pos2(r.left() + 28.0, atas), pos2(r.right() - 10.0, r.bottom() - 12.0));
         if saring == Saring::TanpaNama {
             let foto = self.ringkas().tanpa_nama.clone();
             if foto.is_empty() {
@@ -975,19 +1034,22 @@ impl App {
             return;
         }
         let mut aksi: Option<(usize, AksiKartu)> = None;
+        let (ukuran_kartu, kartu_tinggi) = (self.album.simpan.kartu_ukuran.min(2), self.album.simpan.kartu_tinggi);
         di(ui, area, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).id_salt("orang").show(ui, |ui| {
-                let jarak = 18.0;
-                let lebar_isi = ui.available_width() - 14.0;
-                let kolom = ((lebar_isi + jarak) / (196.0 + jarak)).floor().max(1.0) as usize;
+                let skala = SKALA_KARTU[ukuran_kartu as usize % 3];
+                let jarak = if ukuran_kartu == 0 { 18.0 } else { 14.0 };
+                let lebar_isi = ui.available_width() - 16.0;
+                let kolom = ((lebar_isi + jarak) / (240.0 * skala + jarak)).floor().max(1.0) as usize;
                 let lebar = (lebar_isi - jarak * (kolom - 1) as f32) / kolom as f32;
+                let tinggi = if kartu_tinggi { lebar * 1.4 } else { lebar };
                 ui.add_space(12.0);
                 for baris in tampil.chunks(kolom) {
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
                         ui.spacing_mut().item_spacing.x = jarak;
                         for &i in baris {
-                            if let Some(a) = self.kartu_orang(ui, i, vec2(lebar, 268.0)) {
+                            if let Some(a) = self.kartu_orang(ui, i, vec2(lebar, tinggi), skala) {
                                 aksi = Some((i, a));
                             }
                         }
@@ -999,11 +1061,6 @@ impl App {
         if let Some((i, a)) = aksi {
             let siapa = self.ringkas().orang[i].siapa.clone();
             match (a, siapa) {
-                (AksiKartu::Sembunyi, Siapa::Kelompok(k)) => {
-                    // ponytail: tidak lewat berubah() karena tidak ada yang perlu disimpan
-                    self.sembunyi.insert(k);
-                    self.versi += 1;
-                }
                 (AksiKartu::Nama(n), Siapa::Kelompok(k)) => {
                     self.album.beri_nama_kelompok(k, &n);
                     self.isian.remove(&k);
@@ -1014,8 +1071,8 @@ impl App {
         }
     }
 
-    /// Kartu satu orang.
-    fn kartu_orang(&mut self, ui: &mut Ui, i: usize, ukuran: egui::Vec2) -> Option<AksiKartu> {
+    /// Kartu satu orang: foto wajah mengikuti bentuk kartu, nama di atas foto, kolom nama di bawah.
+    fn kartu_orang(&mut self, ui: &mut Ui, i: usize, ukuran: egui::Vec2, skala: f32) -> Option<AksiKartu> {
         let (r, resp) = ui.allocate_exact_size(ukuran, Sense::click());
         if !ui.is_rect_visible(r) {
             return None;
@@ -1024,69 +1081,81 @@ impl App {
             let o = &self.ringkas().orang[i];
             (o.siapa.clone(), o.wajah, o.foto.len())
         };
+        let f = |x: f32| (x * skala).max(11.0);
         let id = Id::unique(("kartu", i));
         let isian_fokus = ui.ctx().memory(|m| m.focused()) == Some(id.with("isi"));
         let hover = ui.ctx().animate_bool(id, resp.hovered() || isian_fokus);
         let r = r.translate(vec2(0.0, -4.0 * hover));
         let p = ui.painter().clone();
-        bayangan(&p, r, 30.0, 0.35 + hover * 0.8);
-        p.rect_filled(r, 30.0, PINK.lerp_to_gamma(PINK_TUA, hover * 0.35));
-        let tex = self.pemuat.ambil(kunci_kartu(wajah), &self.album);
-        let c = pos2(r.center().x, r.top() + 84.0);
-        wajah_bulat(ui, tex.as_ref(), c, 60.0, Color32::WHITE);
-        let mut hasil = None;
-        let bawah = Rect::from_min_size(pos2(r.left() + 14.0, r.bottom() - 62.0), vec2(r.width() - 28.0, 48.0));
-        match &siapa {
-            Siapa::Nama(n) => {
-                let mut job = egui::text::LayoutJob::simple_singleline(n.clone(), huruf(20.0, 2), TEKS);
-                job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 28.0);
-                let g = p.layout_job(job);
-                p.galley(pos2(r.center().x - g.size().x / 2.0, r.top() + 156.0), g, TEKS);
-                p.text(pos2(r.center().x, r.top() + 186.0), Align2::CENTER_TOP, format!("ada di {} foto", ribuan(jumlah)), huruf(14.0, 0), TEKS2);
-                p.rect_filled(bawah, 24.0, Color32::WHITE);
-                let tunda = self.ringkas().tertunda_nama.get(n).copied().unwrap_or(0);
-                let (teks, warna) = if tunda > 0 { (format!("{} belum ditag", ribuan(tunda)), MARUN) } else { ("tag sudah ditulis".to_string(), TEKS2) };
-                p.text(bawah.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, teks, huruf(13.5, 1), warna);
-                let bulat = Rect::from_center_size(pos2(bawah.right() - 25.0, bawah.center().y), vec2(40.0, 40.0));
-                p.circle_filled(bulat.center(), 20.0, MARUN);
-                ikon(&p, bulat.center(), 13.0, Ikon::Kanan, Color32::WHITE);
-            }
+        let sudut = 30.0 * skala;
+        bayangan(&p, r, sudut, 0.35 + hover * 0.8);
+        p.rect_filled(r, sudut, PINK.lerp_to_gamma(PINK_TUA, hover * 0.35));
+        let m = (12.0 * skala).max(8.0);
+        let tb = (48.0 * skala).max(32.0);
+        let bawah = Rect::from_min_size(pos2(r.left() + m, r.bottom() - m - tb), vec2(r.width() - 2.0 * m, tb));
+        let foto = Rect::from_min_max(r.left_top() + vec2(m, m), pos2(r.right() - m, bawah.top() - m * 0.8));
+        let sudut_foto = (sudut - m * 0.6).max(8.0);
+        // nama dan keterangan di pita gelap di bagian bawah foto
+        let (judul, ket) = match &siapa {
+            Siapa::Nama(n) => (n.clone(), format!("ada di {} foto", ribuan(jumlah))),
             Siapa::Kelompok(k) => {
-                p.text(pos2(r.center().x, r.top() + 158.0), Align2::CENTER_TOP, "Siapa ini?", huruf(20.0, 2), TEKS);
                 let ket = if self.album.hasil.kelompok[*k].cent.is_empty() {
                     if self.album.hasil.foto[wajah.0].wajah[wajah.1].badan { "wajahnya tidak terlihat".to_string() } else { "wajah kurang jelas".to_string() }
                 } else {
                     format!("ada di {} foto", ribuan(jumlah))
                 };
-                p.text(pos2(r.center().x, r.top() + 186.0), Align2::CENTER_TOP, ket, huruf(14.0, 0), TEKS2);
-                p.rect_filled(bawah, 24.0, Color32::WHITE);
+                ("Siapa ini?".to_string(), ket)
+            }
+        };
+        let lebar_teks = foto.width() - 16.0;
+        let mut job = egui::text::LayoutJob::simple_singleline(judul, huruf(f(20.0), 2), Color32::WHITE);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(lebar_teks);
+        let g = p.layout_job(job);
+        let mut job = egui::text::LayoutJob::simple_singleline(ket, huruf(f(14.0), 0), Color32::from_white_alpha(225));
+        job.wrap = egui::text::TextWrapping::truncate_at_width(lebar_teks);
+        let g2 = p.layout_job(job);
+        let celah = 6.0 * skala.max(0.7);
+        let pita = Rect::from_min_max(pos2(foto.left(), foto.bottom() - g.size().y - g2.size().y - celah * 2.0), foto.right_bottom());
+        let tex = self.pemuat.ambil(kunci_kartu(wajah), &self.album);
+        wajah_kotak(ui, tex.as_ref(), foto, sudut_foto, pita.height());
+        let s8 = sudut_foto.min(127.0) as u8;
+        p.rect_filled(pita, CornerRadius { nw: 0, ne: 0, sw: s8, se: s8 }, Color32::from_black_alpha(125));
+        let y = pita.top() + celah;
+        p.galley(pos2(pita.center().x - g.size().x / 2.0, y), g.clone(), Color32::WHITE);
+        p.galley(pos2(pita.center().x - g2.size().x / 2.0, y + g.size().y), g2, Color32::WHITE);
+        // baris bawah
+        let mut hasil = None;
+        p.rect_filled(bawah, tb / 2.0, Color32::WHITE);
+        let rad_bulat = tb / 2.0 - 4.0;
+        let bulat = pos2(bawah.right() - rad_bulat - 4.0, bawah.center().y);
+        match &siapa {
+            Siapa::Nama(n) => {
+                let tunda = self.ringkas().tertunda_nama.get(n).copied().unwrap_or(0);
+                let (teks, warna) = if tunda > 0 { (format!("{} belum ditag", ribuan(tunda)), MARUN) } else { ("tag sudah ditulis".to_string(), TEKS2) };
+                let mut job = egui::text::LayoutJob::simple_singleline(teks, huruf(f(13.5), 1), warna);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(bawah.width() - rad_bulat * 2.0 - 24.0);
+                let g = p.layout_job(job);
+                p.galley(pos2(bawah.left() + f(18.0).min(tb / 2.0), bawah.center().y - g.size().y / 2.0), g, warna);
+                p.circle_filled(bulat, rad_bulat, MARUN);
+                ikon(&p, bulat, rad_bulat * 0.65, Ikon::Kanan, Color32::WHITE);
+            }
+            Siapa::Kelompok(k) => {
                 let isian = self.isian.entry(*k).or_default();
-                let kotak = Rect::from_min_max(bawah.left_top() + vec2(16.0, 10.0), bawah.right_bottom() - vec2(52.0, 10.0));
-                let te = taruh(ui, 
+                let kiri = f(16.0).min(tb / 2.0);
+                let kotak = Rect::from_min_max(pos2(bawah.left() + kiri, bawah.center().y - f(10.0)), pos2(bulat.x - rad_bulat - 6.0, bawah.center().y + f(10.0)));
+                let te = taruh(
+                    ui,
                     kotak,
-                    TextEdit::singleline(isian).id(id.with("isi")).hint_text("Ketik nama…").frame(egui::Frame::NONE).font(huruf(15.0, 0)).text_color(TEKS).margin(egui::Margin::ZERO),
+                    TextEdit::singleline(isian).id(id.with("isi")).hint_text("Ketik nama…").frame(egui::Frame::NONE).font(huruf(f(15.0), 0)).text_color(TEKS).margin(egui::Margin::ZERO),
                 );
                 let enter = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                let bulat = Rect::from_center_size(pos2(bawah.right() - 25.0, bawah.center().y), vec2(40.0, 40.0));
-                let tb = ui.interact(bulat, id.with("ok"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let tombol = ui.interact(Rect::from_center_size(bulat, egui::Vec2::splat(rad_bulat * 2.0)), id.with("ok"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let ada = !isian.trim().is_empty();
-                p.circle_filled(bulat.center(), 20.0, if ada { MARUN } else { PINK_TUA });
-                ikon(&p, bulat.center(), 14.0, Ikon::Centang, if ada { PEACH } else { Color32::WHITE });
-                if (enter || tb.clicked()) && ada {
+                p.circle_filled(bulat, rad_bulat, if ada { MARUN } else { PINK_TUA });
+                ikon(&p, bulat, rad_bulat * 0.7, Ikon::Centang, if ada { PEACH } else { Color32::WHITE });
+                if (enter || tombol.clicked()) && ada {
                     hasil = Some(AksiKartu::Nama(isian.clone()));
                 }
-            }
-        }
-        // tombol X: sembunyikan kartu tanpa nama selama aplikasi terbuka
-        if matches!(siapa, Siapa::Kelompok(_)) {
-            let x = Rect::from_center_size(pos2(r.right() - 30.0, r.top() + 30.0), vec2(40.0, 40.0));
-            let xr = ui.interact(x, id.with("x"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Lewati, tidak usah dinamai");
-            let xh = ui.ctx().animate_bool(xr.id, xr.hovered());
-            p.circle_filled(x.center(), 19.0, Color32::WHITE.lerp_to_gamma(MARUN, xh));
-            p.circle_stroke(x.center(), 19.0, Stroke::new(1.0, PINK_TUA));
-            ikon(&p, x.center(), 13.0, Ikon::Silang, TEKS.lerp_to_gamma(Color32::WHITE, xh));
-            if xr.clicked() {
-                hasil = Some(AksiKartu::Sembunyi);
             }
         }
         if hasil.is_none() && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

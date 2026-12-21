@@ -38,6 +38,10 @@ pub struct Simpanan {
     pub ditulis: HashMap<String, Vec<String>>,
     /// nama yang ditambahkan sendiri ke foto (orang yang tidak terdeteksi sama sekali)
     pub manual: HashMap<String, Vec<String>>,
+    /// tampilan kartu orang: persegi panjang ke bawah (bukan kotak)
+    pub kartu_tinggi: bool,
+    /// ukuran kartu orang: 0 besar, 1 sedang, 2 kecil
+    pub kartu_ukuran: u8,
 }
 
 impl Simpanan {
