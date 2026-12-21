@@ -721,7 +721,7 @@ impl App {
             return;
         };
         use crate::pindai::{Foto, Kelompok, WajahFoto};
-        let mut kelompok: Vec<Kelompok> = d.nama.iter().map(|n| Kelompok { cent: vec![1.0], anggota: vec![], nama: n.clone() }).collect();
+        let mut kelompok: Vec<Kelompok> = d.nama.iter().map(|n| Kelompok { cent: vec![1.0], anggota: vec![], nama: n.clone(), campur: false }).collect();
         let mut foto = vec![];
         for (fi, f) in d.foto.iter().enumerate() {
             let mut wajah = vec![];
@@ -1619,7 +1619,10 @@ impl App {
                     l.isian.clear();
                 }
             } else {
-                self.album.koreksi(fi, wi, nama.as_deref());
+                match &nama {
+                    Some(n) => self.album.beri_nama_wajah(fi, wi, n),
+                    None => self.album.koreksi(fi, wi, None),
+                }
                 if let Some(l) = &mut self.lihat {
                     l.menu = None;
                 }

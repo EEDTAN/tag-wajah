@@ -42,7 +42,7 @@ Kalau nanti kamu menambah foto baru ke folder yang sama dan memindai ulang, waja
 
 ![Halaman satu orang](docs/detail.png)
 
-**Membetulkan langsung di foto.** Klik sebuah foto untuk membukanya besar. Setiap wajah diberi kotak dan label nama. Klik labelnya untuk memilih nama lain, mengetik nama baru, atau menandai wajah itu bukan siapa-siapa.
+**Membetulkan langsung di foto.** Klik sebuah foto untuk membukanya besar. Setiap wajah diberi kotak dan label nama. Klik labelnya untuk memilih nama lain, mengetik nama baru, atau menandai wajah itu bukan siapa-siapa. Kalau wajah itu belum punya nama, semua foto di kartunya ikut diberi nama yang sama.
 
 ![Penampil foto](docs/penampil.png)
 

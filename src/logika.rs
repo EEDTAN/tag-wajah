@@ -187,6 +187,17 @@ impl Album {
         }
     }
 
+    /// Nama diketik di satu wajah di dalam foto. Kalau wajah itu masih di kartu "Siapa ini?", seluruh kartunya ikut bernama.
+    /// Kalau kartunya sudah bernama, wajahnya pernah dibetulkan, atau kartunya campur aduk: hanya wajah itu yang dibetulkan.
+    pub fn beri_nama_wajah(&mut self, fi: usize, wi: usize, nama: &str) {
+        let f = &self.hasil.foto[fi];
+        let belum = !self.simpan.koreksi.contains_key(&kunci_wajah(&f.path, wi));
+        match f.wajah[wi].kel {
+            Some(k) if belum && self.hasil.kelompok[k].nama.is_none() && !self.hasil.kelompok[k].campur => self.beri_nama_kelompok(k, nama),
+            _ => self.koreksi(fi, wi, Some(nama)),
+        }
+    }
+
     /// Koreksi satu wajah: Some(nama) = orang itu, None = bukan siapa-siapa.
     pub fn koreksi(&mut self, fi: usize, wi: usize, nama: Option<&str>) {
         let nama = nama.and_then(rapikan_nama);
@@ -250,7 +261,7 @@ mod tes {
             Foto { path: "c.jpg".into(), wajah: vec![w(Some(1)), w(None)] },
             Foto { path: "d.jpg".into(), wajah: vec![] },
         ];
-        let kel = |c: f32, anggota| Kelompok { cent: vec![c, 1.0 - c], anggota, nama: None };
+        let kel = |c: f32, anggota| Kelompok { cent: vec![c, 1.0 - c], anggota, nama: None, campur: false };
         Album {
             hasil: Hasil { foto, kelompok: vec![kel(1.0, vec![(0, 0), (1, 0)]), kel(0.0, vec![(0, 1), (2, 0)])] },
             simpan: Simpanan::default(),
@@ -281,6 +292,25 @@ mod tes {
         a.ganti_nama("Mama", None);
         assert!(a.semua_nama().is_empty());
         assert_eq!(a.nama_foto(2), Vec::<String>::new());
+    }
+
+    #[test]
+    fn nama_dari_dalam_foto() {
+        let mut a = album();
+        // wajah di kartu "Siapa ini?": seluruh kartu ikut bernama
+        a.beri_nama_wajah(2, 0, "Bapak");
+        assert_eq!(a.hasil.kelompok[1].nama.as_deref(), Some("Bapak"));
+        assert_eq!(a.nama_wajah(0, 1).as_deref(), Some("Bapak"));
+        // kartu sudah bernama: hanya wajah itu yang dibetulkan
+        a.beri_nama_wajah(0, 1, "Budi");
+        assert_eq!(a.nama_wajah(0, 1).as_deref(), Some("Budi"));
+        assert_eq!(a.nama_wajah(2, 0).as_deref(), Some("Bapak"));
+        // kartu campur aduk: hanya wajah itu
+        a.hasil.kelompok[0].campur = true;
+        a.beri_nama_wajah(1, 0, "Sari");
+        assert_eq!(a.hasil.kelompok[0].nama, None);
+        assert_eq!(a.nama_wajah(0, 0), None);
+        assert_eq!(a.nama_wajah(1, 0).as_deref(), Some("Sari"));
     }
 
     #[test]

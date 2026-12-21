@@ -46,6 +46,9 @@ pub struct Kelompok {
     /// (indeks foto, indeks wajah)
     pub anggota: Vec<(usize, usize)>,
     pub nama: Option<String>,
+    /// kebanyakan wajahnya tidak jelas (menoleh, dari belakang, bukan wajah): tidak menarik wajah kecil,
+    /// dan nama yang diketik di satu foto tidak dipakai untuk seluruh kartu
+    pub campur: bool,
 }
 
 #[derive(Default)]
@@ -208,6 +211,7 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
     }
     // tahap 3: wajah kecil masuk ke kartu orang yang cocok; yang tidak cocok dikelompokkan sesama wajah kecil.
     // Kelompok yang kebanyakan wajahnya tidak jelas (menoleh, dari belakang, bukan wajah) tidak boleh menarik wajah kecil.
+    let mut campur: Vec<bool> = kelompok.iter().zip(&jangkar).map(|(k, j)| j.len() * 2 < k.1.len()).collect();
     {
         use rayon::prelude::*;
         let tujuan: Vec<Option<usize>> = kecil
@@ -218,7 +222,7 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
                     .iter()
                     .zip(&jangkar)
                     .enumerate()
-                    .filter(|(_, (k, j))| !j.is_empty() && j.len() * 2 >= k.1.len())
+                    .filter(|(i, _)| !campur[*i])
                     .map(|(i, (_, j))| (i, kemiripan_kelompok(&satu, j)))
                     .max_by(|a, b| a.1.total_cmp(&b.1))
                     .filter(|&(_, s)| s >= AMBANG_KECIL)
@@ -263,6 +267,7 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
                 foto[fi].wajah[wi].kel = Some(k);
             }
             kelompok.push((c, angg));
+            campur.push(false);
         }
     }
     // urutkan kelompok dari yang terbesar (yang wajahnya jelas lebih dulu), lalu perbarui nomor kelompok di tiap wajah
@@ -284,7 +289,7 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
             let (mut cent, anggota) = lama[l].take().unwrap();
             let n = cent.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
             cent.iter_mut().for_each(|v| *v /= n);
-            Kelompok { cent, anggota, nama: None }
+            Kelompok { cent, anggota, nama: None, campur: campur[l] }
         })
         .collect();
     Hasil { foto, kelompok }
