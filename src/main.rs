@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod data;
+mod gambar;
 mod logika;
 mod model;
 mod patung;
@@ -40,6 +41,14 @@ fn main() -> eframe::Result {
     let a: Vec<String> = std::env::args().collect();
     if a.len() == 4 && a[1] == "--uji" {
         uji_mandiri(&a[2], &a[3]);
+        return Ok(());
+    }
+    // `TagWajah.exe --gambar`: lengkapi gambar kecil untuk folder terakhir tanpa membuka jendela
+    if a.len() == 2 && a[1] == "--gambar" {
+        if let Some(f) = data::Simpanan::muat().folder {
+            let foto: Vec<_> = pindai::daftar_foto(&f).into_iter().map(|path| pindai::Foto { path, wajah: vec![] }).collect();
+            gambar::lengkapi(&gambar::daftar(&foto, &data::muat_cache()), 8, &Default::default());
+        }
         return Ok(());
     }
     // mode demo tidak boleh menyentuh data pengguna

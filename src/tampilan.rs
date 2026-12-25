@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui::{
@@ -119,88 +120,153 @@ enum Kunci {
     Penuh(usize),
 }
 
+/// Gambar yang ditunggu. Yang terlihat di layar didahulukan; yang sudah lewat digulir dibuang.
+#[derive(Default)]
+struct Antrean {
+    tunggu: HashMap<Kunci, Kerja>,
+    /// sedang dibaca, atau gagal dibaca (tidak dicoba lagi)
+    jalan: HashSet<Kunci>,
+    gagal: usize,
+    tutup: bool,
+}
+
+struct Kerja {
+    path: PathBuf,
+    bbox: Option<[f32; 4]>,
+    terlihat: bool,
+    frame: u64,
+}
+
 struct Pemuat {
-    tx: Sender<(Kunci, Option<ColorImage>)>,
+    ctx: egui::Context,
     rx: Receiver<(Kunci, Option<ColorImage>)>,
-    diminta: HashSet<Kunci>,
+    antrean: Arc<(Mutex<Antrean>, Condvar)>,
     tex: HashMap<Kunci, (TextureHandle, u64)>,
     frame: u64,
 }
 
+impl Drop for Pemuat {
+    fn drop(&mut self) {
+        self.antrean.0.lock().unwrap().tutup = true;
+        self.antrean.1.notify_all();
+    }
+}
+
+fn pekerja(antrean: Arc<(Mutex<Antrean>, Condvar)>, tx: Sender<(Kunci, Option<ColorImage>)>, ctx: egui::Context) {
+    loop {
+        let (k, kerja) = {
+            let mut a = antrean.0.lock().unwrap();
+            loop {
+                if a.tutup {
+                    return;
+                }
+                // terlihat dulu, lalu permintaan terbaru, lalu urutan di layar
+                let pilih = a.tunggu.iter().max_by_key(|(k, j)| (j.terlihat, j.frame, std::cmp::Reverse(**k))).map(|(k, _)| *k);
+                if let Some(k) = pilih {
+                    let j = a.tunggu.remove(&k).unwrap();
+                    a.jalan.insert(k);
+                    break (k, j);
+                }
+                a = antrean.1.wait(a).unwrap();
+            }
+        };
+        // foto yang rusak tidak boleh mematikan pekerja
+        let g = std::panic::catch_unwind(|| match k {
+            Kunci::Kotak(_) => crate::gambar::ambil(&kerja.path, None),
+            Kunci::Wajah(..) => kerja.bbox.and_then(|b| crate::gambar::ambil(&kerja.path, Some(&b))),
+            Kunci::Penuh(_) => crate::wajah::baca(&kerja.path),
+        });
+        if tx.send((k, g.ok().flatten().map(|g| ColorImage::from_rgb([g.w, g.h], &g.px)))).is_err() {
+            return;
+        }
+        ctx.request_repaint();
+    }
+}
+
 impl Pemuat {
-    fn baru() -> Pemuat {
+    fn baru(ctx: egui::Context) -> Pemuat {
         let (tx, rx) = channel();
-        Pemuat { tx, rx, diminta: HashSet::new(), tex: HashMap::new(), frame: 0 }
+        let antrean: Arc<(Mutex<Antrean>, Condvar)> = Default::default();
+        for _ in 0..6 {
+            let (a, tx, ctx) = (antrean.clone(), tx.clone(), ctx.clone());
+            std::thread::spawn(move || pekerja(a, tx, ctx));
+        }
+        Pemuat { ctx, rx, antrean, tex: HashMap::new(), frame: 0 }
     }
 
     fn kosongkan(&mut self) {
-        let (tx, rx) = channel();
-        *self = Pemuat { tx, rx, diminta: HashSet::new(), tex: HashMap::new(), frame: self.frame };
+        *self = Pemuat::baru(self.ctx.clone());
     }
 
     fn ambil(&mut self, k: Kunci, album: &Album) -> Option<TextureHandle> {
+        self.minta(k, album, true)
+    }
+
+    /// `terlihat` = false: dimuat lebih awal karena sebentar lagi tergulir ke layar.
+    fn minta(&mut self, k: Kunci, album: &Album, terlihat: bool) -> Option<TextureHandle> {
         if let Some((t, f)) = self.tex.get_mut(&k) {
             *f = self.frame;
             return Some(t.clone());
         }
-        if self.diminta.insert(k) {
-            let tx = self.tx.clone();
-            let (fi, wi) = match k {
-                Kunci::Kotak(f) | Kunci::Penuh(f) => (f, 0),
-                Kunci::Wajah(f, w) => (f, w),
-            };
-            let Some(foto) = album.hasil.foto.get(fi) else { return None };
-            let path = foto.path.clone();
-            let bbox = foto.wajah.get(wi).map(|w| w.bbox);
-            rayon::spawn(move || {
-                let jadi = |g: crate::wajah::Gambar| ColorImage::from_rgb([g.w, g.h], &g.px);
-                let img = match k {
-                    Kunci::Kotak(_) => crate::wajah::baca_minimal(&path, 260).map(|g| {
-                        let s = g.w.min(g.h);
-                        let (x0, y0) = ((g.w - s) / 2, (g.h - s) / 2);
-                        let mut px = Vec::with_capacity(s * s * 3);
-                        for y in y0..y0 + s {
-                            px.extend_from_slice(&g.px[(y * g.w + x0) * 3..(y * g.w + x0 + s) * 3]);
-                        }
-                        jadi(crate::wajah::ubah_ukuran(&crate::wajah::Gambar { w: s, h: s, px }, 260, 260))
-                    }),
-                    Kunci::Wajah(..) => crate::wajah::baca(&path).zip(bbox).map(|(g, b)| jadi(crate::pindai::potong(&g, &b, 260))),
-                    Kunci::Penuh(_) => crate::wajah::baca(&path).map(jadi),
-                };
-                let _ = tx.send((k, img));
-            });
+        let mut a = self.antrean.0.lock().unwrap();
+        if a.jalan.contains(&k) {
+            return None;
         }
+        let frame = self.frame;
+        if let Some(j) = a.tunggu.get_mut(&k) {
+            // kunci yang sama bisa diminta dua tempat dalam satu frame
+            j.terlihat = terlihat || j.terlihat && j.frame == frame;
+            j.frame = frame;
+            return None;
+        }
+        let (fi, wi) = match k {
+            Kunci::Kotak(f) | Kunci::Penuh(f) => (f, 0),
+            Kunci::Wajah(f, w) => (f, w),
+        };
+        let foto = album.hasil.foto.get(fi)?;
+        a.tunggu.insert(k, Kerja { path: foto.path.clone(), bbox: foto.wajah.get(wi).map(|w| w.bbox), terlihat, frame });
+        self.antrean.1.notify_one();
         None
     }
 
     /// Masukkan gambar yang sudah selesai dibaca, buang yang lama tidak terlihat.
     fn terima(&mut self, ctx: &egui::Context) {
+        let mut a = self.antrean.0.lock().unwrap();
+        // tidak diminta lagi di frame sebelumnya: sudah tergulir lewat
+        a.tunggu.retain(|_, j| j.frame >= self.frame);
         self.frame += 1;
         while let Ok((k, img)) = self.rx.try_recv() {
             if let Some(img) = img {
                 let t = ctx.load_texture(format!("{k:?}"), img, TextureOptions::LINEAR);
                 self.tex.insert(k, (t, self.frame));
+                a.jalan.remove(&k);
                 ctx.request_repaint();
+            } else {
+                a.gagal += 1;
             }
         }
-        if self.tex.len() > 700 {
+        drop(a);
+        if self.tex.len() > 1000 {
             let mut umur: Vec<(u64, Kunci)> = self.tex.iter().map(|(k, (_, f))| (*f, *k)).collect();
             umur.sort();
-            for (_, k) in umur.into_iter().take(250) {
+            for (_, k) in umur.into_iter().take(300) {
                 self.tex.remove(&k);
-                self.diminta.remove(&k);
             }
         }
-        let penuh: Vec<Kunci> = self.tex.iter().filter(|(k, (_, f))| matches!(k, Kunci::Penuh(_)) && *f + 2 < self.frame).map(|(k, _)| *k).collect();
-        for k in penuh {
-            self.tex.remove(&k);
-            self.diminta.remove(&k);
-        }
+        let frame = self.frame;
+        self.tex.retain(|k, (_, f)| !matches!(k, Kunci::Penuh(_)) || *f + 2 >= frame);
     }
 
     fn sibuk(&self) -> bool {
-        self.diminta.iter().any(|k| !self.tex.contains_key(k))
+        let a = self.antrean.0.lock().unwrap();
+        !a.tunggu.is_empty() || a.jalan.len() > a.gagal
     }
+}
+
+/// Belum terlihat, tapi paling jauh satu setengah layar lagi.
+fn hampir_terlihat(ui: &Ui, r: Rect) -> bool {
+    let c = ui.clip_rect();
+    c.expand2(vec2(0.0, c.height() * 1.5)).intersects(r)
 }
 
 impl std::fmt::Debug for Kunci {
@@ -461,6 +527,8 @@ pub struct App {
     rx_pindai: Option<Receiver<Pesan>>,
     rx_tulis: Option<Receiver<HasilTulis>>,
     pemuat: Pemuat,
+    /// menghentikan thread yang melengkapi gambar kecil di latar belakang
+    henti_gambar: Arc<AtomicBool>,
     toast: Option<(String, f64)>,
     galat: Option<String>,
     versi: u64,
@@ -482,6 +550,7 @@ struct Demo {
 impl App {
     fn kosong(ctx: egui::Context, simpan: Simpanan) -> App {
         pasang_gaya(&ctx);
+        let pemuat = Pemuat::baru(ctx.clone());
         App {
             ctx,
             album: Album { hasil: Hasil::default(), simpan },
@@ -497,7 +566,8 @@ impl App {
             proses: None,
             rx_pindai: None,
             rx_tulis: None,
-            pemuat: Pemuat::baru(),
+            pemuat,
+            henti_gambar: Default::default(),
             toast: None,
             galat: None,
             versi: 0,
@@ -566,6 +636,7 @@ impl App {
     }
 
     fn mulai_pindai(&mut self, folder: PathBuf) {
+        self.henti_gambar.store(true, Ordering::Relaxed);
         let (tx, rx) = channel();
         let mut cache = self.cache.take().unwrap_or_else(muat_cache);
         self.proses = Some(Proses { judul: "Membuka album…".into(), n: 0, total: 0, unduh: None, kelompok: None });
@@ -635,6 +706,9 @@ impl App {
                 }
                 Pesan::Selesai(h, cache) => {
                     self.album.hasil = *h;
+                    let (daftar, henti) = (crate::gambar::daftar(&self.album.hasil.foto, &cache), Arc::new(AtomicBool::new(false)));
+                    self.henti_gambar = henti.clone();
+                    std::thread::spawn(move || crate::gambar::lengkapi(&daftar, 2, &henti));
                     self.album.kenali_semua();
                     self.cache = Some(cache);
                     self.pemuat.kosongkan();
@@ -661,6 +735,7 @@ impl App {
         if rencana.is_empty() {
             return;
         }
+        self.henti_gambar.store(true, Ordering::Relaxed); // jangan membaca foto yang sedang ditulis
         let (tx, rx) = channel();
         self.rx_tulis = Some(rx);
         self.proses = Some(Proses { judul: "Menulis nama ke tag foto…".into(), n: 0, total: rencana.len(), unduh: None, kelompok: None });
@@ -1099,6 +1174,10 @@ impl App {
     fn kartu_orang(&mut self, ui: &mut Ui, i: usize, ukuran: egui::Vec2, skala: f32) -> Option<AksiKartu> {
         let (r, resp) = ui.allocate_exact_size(ukuran, Sense::click());
         if !ui.is_rect_visible(r) {
+            if hampir_terlihat(ui, r) {
+                let w = self.ringkas().orang[i].wajah;
+                self.pemuat.minta(kunci_kartu(w), &self.album, false);
+            }
             return None;
         }
         let (siapa, wajah, jumlah) = {
@@ -1319,6 +1398,9 @@ impl App {
                         for &fi in baris {
                             let (r, resp) = ui.allocate_exact_size(vec2(lebar, lebar), Sense::click());
                             if !ui.is_rect_visible(r) {
+                                if hampir_terlihat(ui, r) {
+                                    self.pemuat.minta(Kunci::Kotak(fi), &self.album, false);
+                                }
                                 continue;
                             }
                             let h = ui.ctx().animate_bool(Id::unique(("foto", fi)), ui.rect_contains_pointer(r));
@@ -1862,5 +1944,26 @@ mod tes {
         maju(&mut app, klik(tengah, true));
         assert_eq!(maju(&mut app, klik(tengah, false)), None);
         assert!(app.lihat.is_some());
+    }
+
+    /// Gambar kecil dipakai dari simpanan walaupun foto aslinya sudah tidak ada, dan yang terlihat dibaca lebih dulu.
+    #[test]
+    fn gambar_kecil_disimpan() {
+        let dir = std::env::temp_dir().join(format!("tw-gambar-{}", std::process::id()));
+        // SAFETY: tidak ada tes lain yang memakai TW_DATA
+        unsafe { std::env::set_var("TW_DATA", &dir) };
+        std::fs::create_dir_all(&dir).unwrap();
+        let foto = dir.join("a.png");
+        image::RgbImage::from_fn(600, 400, |x, _| image::Rgb([(x / 3) as u8, 90, 200])).save(&foto).unwrap();
+        let kotak = [50.0, 40.0, 120.0, 130.0];
+        let henti = AtomicBool::new(false);
+        crate::gambar::lengkapi(&[(foto.clone(), vec![kotak])], 1, &henti);
+        std::fs::remove_file(&foto).unwrap();
+        for w in [None, Some(&kotak)] {
+            let g = crate::gambar::ambil(&foto, w).expect("gambar tersimpan");
+            assert!((g.w, g.h) == (260, 260) && g.px[2] > 150);
+        }
+        assert!(crate::gambar::ambil(&foto, Some(&[1.0, 1.0, 9.0, 9.0])).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

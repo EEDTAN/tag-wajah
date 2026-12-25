@@ -127,7 +127,7 @@ pub fn cukup_jelas(w: &WajahSimpan) -> bool {
 }
 
 /// Wajah yang layak ditampilkan (bukan terlalu kecil atau meragukan).
-fn jelas(w: &WajahSimpan) -> bool {
+pub fn jelas(w: &WajahSimpan) -> bool {
     w.skor >= SKOR_JELAS && w.bbox[2] - w.bbox[0] >= LEBAR_JELAS
 }
 
@@ -229,7 +229,17 @@ fn baca_wajah(perlu: &[(PathBuf, (u64, i64))], mut mesin: Mesin, kirim: &(dyn Fn
                 Ok(out)
             },
         );
-        for ((p, _), mut r) in b.iter().zip(hasil?) {
+        let hasil = hasil?;
+        {
+            use rayon::prelude::*;
+            b.par_iter().zip(&gambar).zip(&hasil).for_each(|(((p, _), g), r)| {
+                if let Some(g) = g {
+                    let wajah: Vec<_> = r.wajah.iter().filter(|w| jelas(w)).map(|w| w.bbox).collect();
+                    crate::gambar::simpan_semua(p, g, &wajah, true);
+                }
+            });
+        }
+        for ((p, _), mut r) in b.iter().zip(hasil) {
             // foto yang sama dibaca ulang: hasil pemeriksaan patung dipakai lagi
             if let Some(lama) = cache.get(&kunci(p)).filter(|l| l.sig == r.sig) {
                 for w in &mut r.wajah {
