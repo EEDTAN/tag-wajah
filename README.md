@@ -46,7 +46,7 @@ Kalau nanti kamu menambah foto baru ke folder yang sama dan memindai ulang, waja
 
 ![Penampil foto](docs/penampil.png)
 
-**Tidak ada wajah yang dilewati.** Wajah miring, menunduk, terpotong di tepi foto, atau buram tetap masuk. Wajah yang hanya muncul sekali tetap dapat kartu sendiri. Wajah kecil dibaca dari foto ukuran aslinya, jadi tidak mudah tertukar dengan orang lain. Orang yang wajahnya tidak terlihat sama sekali tidak dibuatkan kartu. Kalau ingin menamainya, pakai **Tambah nama** di bawah ini.
+**Hanya subjek utama yang ditanyakan.** Kartu **Siapa ini?** dibuat untuk wajah jelas yang paling besar di foto dan orang di dekatnya. Orang latar yang jauh, wajah yang tidak jelas, patung, boneka, dan kartun dilewati. Orang yang sudah kamu beri nama tetap dikenali walaupun wajahnya kecil. Penyaring patung kadang keliru; kalau ada orang yang terlewat, pakai **Tambah nama** di bawah ini.
 
 **Tambah nama sendiri.** Kalau masih ada orang yang terlewat, buka fotonya lalu klik **Tambah nama** di pojok kanan bawah. Pilih namanya atau ketik nama baru. Saringan **Foto tanpa nama** di halaman utama menampilkan semua foto yang belum ada namanya, jadi mudah dicek satu per satu.
 
@@ -65,6 +65,7 @@ Kalau nanti kamu menambah foto baru ke folder yang sama dan memindai ulang, waja
 - **Tag ikut terbawa** saat foto disalin, dikirim lewat WhatsApp sebagai *Dokumen*, atau disimpan di Google Drive, OneDrive, Dropbox, dan sejenisnya. Tag **hilang** kalau foto dikirim lewat WhatsApp sebagai foto biasa, karena WhatsApp mengompres ulang gambarnya.
 - **Semua berjalan di komputermu.** Tidak ada foto yang diunggah ke mana pun. Data nama dan hasil pindai disimpan di `%LOCALAPPDATA%\TagWajah`.
 - **Model wajah diunduh sekali** (sekitar 280 MB) saat pertama dipakai, dari rilis resmi [insightface](https://github.com/deepinsight/insightface) (buffalo_l). Model itu berlisensi khusus untuk penggunaan non-komersial.
+- **Model penyaring patung juga diunduh sekali** (64 MB): CLIP ViT-B/32 dari [Xenova/clip-vit-base-patch32](https://huggingface.co/Xenova/clip-vit-base-patch32).
 
 ## Memasang
 

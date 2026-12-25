@@ -21,6 +21,11 @@ pub const AMBANG: f32 = 0.55; // kemiripan minimum untuk orang yang sama
 pub const AMBANG_GABUNG: f32 = 0.60; // tahap 2: kelompok digabung kalau 3 pasang wajah terbaiknya rata-rata semirip ini
 pub const AMBANG_KECIL: f32 = 0.65; // wajah kecil: lebih mudah salah, jadi harus lebih mirip untuk digabung
 pub const KUALITAS_GABUNG: f32 = 0.72; // hanya wajah yang jelas (skor deteksi) yang dipakai untuk menggabung kelompok
+// Yang ditampilkan untuk diberi nama: subjek utama (wajah jelas terbesar) dan orang di dekatnya.
+const SKOR_JELAS: f32 = 0.7; // di bawah ini biasanya menoleh jauh, buram, atau bukan wajah
+const LEBAR_JELAS: f32 = 20.0; // 40 piksel di foto asli
+const RASIO_SUBJEK: f32 = 0.4; // lebar minimum dibanding wajah subjek utama
+
 pub const AMBANG_KENAL: f32 = 0.55; // kemiripan minimum untuk mengisi nama otomatis
 
 pub enum Pesan {
@@ -28,6 +33,8 @@ pub enum Pesan {
     Progres(usize, usize),
     /// mengelompokkan wajah: (jumlah foto, bagian yang sudah selesai 0-1)
     Kelompok(usize, f32),
+    /// memeriksa patung dan gambar: (foto ke berapa, jumlah foto)
+    Periksa(usize, usize),
     Selesai(Box<Hasil>, Cache),
     Gagal(String),
 }
@@ -35,6 +42,10 @@ pub enum Pesan {
 pub struct WajahFoto {
     pub bbox: [f32; 4],
     pub kel: Option<usize>,
+    /// orang latar, wajah tidak jelas, atau patung: hanya tampil kalau orangnya sudah bernama
+    pub sembunyi: bool,
+    /// pasti patung atau gambar: tidak ikut nama kartunya
+    pub patung: bool,
 }
 
 pub struct Foto {
@@ -79,7 +90,7 @@ pub fn daftar_foto(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// `muat` menyiapkan mesin wajah; hanya dipanggil kalau ada foto yang perlu dibaca.
-pub fn pindai(folder: &Path, muat: &dyn Fn() -> Result<Mesin, String>, kirim: &(dyn Fn(Pesan) + Sync), cache: &mut Cache) -> Result<Hasil, String> {
+pub fn pindai(folder: &Path, muat: &dyn Fn() -> Result<Mesin, String>, contoh: &HashMap<String, Vec<Vec<f32>>>, kirim: &(dyn Fn(Pesan) + Sync), cache: &mut Cache) -> Result<Hasil, String> {
     let daftar = daftar_foto(folder);
     let kunci = |p: &Path| p.to_string_lossy().to_string();
     let perlu: Vec<(PathBuf, (u64, i64))> = daftar
@@ -87,10 +98,84 @@ pub fn pindai(folder: &Path, muat: &dyn Fn() -> Result<Mesin, String>, kirim: &(
         .filter_map(|p| Some((p.clone(), crate::data::sig(p)?)))
         .filter(|(p, s)| cache.get(&kunci(p)).is_none_or(|c| c.sig != *s))
         .collect();
-    if perlu.is_empty() {
-        return Ok(kelompok_tersimpan(&crate::data::folder_data().join("kelompok.bin"), &daftar, cache, kirim));
+    if !perlu.is_empty() {
+        baca_wajah(&perlu, muat()?, kirim, cache)?;
     }
-    let mut mesin = muat()?;
+    let mut hasil = kelompok_tersimpan(&crate::data::folder_data().join("kelompok.bin"), &daftar, cache, kirim);
+    // tanpa internet modelnya tidak bisa diunduh: patung belum tersaring, dicoba lagi lain kali
+    let _ = periksa_patung(&hasil, contoh, kirim, cache);
+    sembunyikan(&mut hasil, cache);
+    Ok(hasil)
+}
+
+/// Wajah yang jelas (bukan terlalu kecil atau meragukan).
+fn jelas(w: &WajahSimpan) -> bool {
+    w.skor >= SKOR_JELAS && w.bbox[2] - w.bbox[0] >= LEBAR_JELAS
+}
+
+/// Tandai wajah yang bukan subjek utama atau orang di dekatnya.
+fn sembunyikan(hasil: &mut Hasil, cache: &Cache) {
+    for f in &mut hasil.foto {
+        let Some(r) = cache.get(&f.path.to_string_lossy().to_string()) else { continue };
+        let layak = |w: &WajahSimpan| jelas(w) && w.benda.is_none_or(|b| b < crate::patung::AMBANG_PATUNG);
+        let lebar = |w: &WajahSimpan| w.bbox[2] - w.bbox[0];
+        let utama = r.wajah.iter().filter(|w| layak(w)).map(lebar).fold(0.0, f32::max);
+        for (w, s) in f.wajah.iter_mut().zip(&r.wajah) {
+            w.sembunyi = !layak(s) || lebar(s) < RASIO_SUBJEK * utama;
+            w.patung = s.benda.is_some_and(|b| b >= crate::patung::AMBANG_PASTI);
+        }
+    }
+}
+
+/// Periksa wajah yang jelas atau sudah bernama, dan belum pernah diperiksa: orang sungguhan atau patung/gambar?
+fn periksa_patung(hasil: &Hasil, contoh: &HashMap<String, Vec<Vec<f32>>>, kirim: &(dyn Fn(Pesan) + Sync), cache: &mut Cache) -> Result<(), String> {
+    use rayon::prelude::*;
+    let bernama: Vec<bool> = hasil.kelompok.par_iter().map(|k| kenali(&k.cent, contoh).is_some()).collect();
+    let perlu: Vec<(PathBuf, String, Vec<usize>)> = hasil
+        .foto
+        .iter()
+        .filter_map(|f| {
+            let kunci = f.path.to_string_lossy().to_string();
+            let r = cache.get(&kunci)?;
+            let wi: Vec<usize> = (0..r.wajah.len()).filter(|&i| r.wajah[i].benda.is_none() && (jelas(&r.wajah[i]) || f.wajah[i].kel.is_some_and(|k| bernama[k]))).collect();
+            (!wi.is_empty()).then(|| (f.path.clone(), kunci, wi))
+        })
+        .collect();
+    if perlu.is_empty() {
+        return Ok(());
+    }
+    let mut mesin = crate::patung::Pemeriksa::muat(&|a, b| kirim(Pesan::Unduh(a, b)))?;
+    const POTONG: usize = 16;
+    let baca_bagian = |b: &[(PathBuf, String, Vec<usize>)], cache: &Cache| -> Vec<(usize, usize, image::RgbImage)> {
+        b.par_iter()
+            .enumerate()
+            .filter_map(|(i, (p, kunci, wi))| {
+                let (g, r) = (baca(p)?, &cache[kunci]);
+                Some(wi.iter().map(|&w| (i, w, crate::patung::potongan(&g, &r.wajah[w].bbox))).collect::<Vec<_>>())
+            })
+            .flatten()
+            .collect()
+    };
+    let bagian: Vec<_> = perlu.chunks(POTONG).collect();
+    let mut siap = baca_bagian(bagian[0], cache);
+    for (n, b) in bagian.iter().enumerate() {
+        kirim(Pesan::Periksa(n * POTONG, perlu.len()));
+        let (kini, gambar): (Vec<(usize, usize)>, Vec<image::RgbImage>) = siap.into_iter().map(|(i, w, g)| ((i, w), g)).unzip();
+        let (berikut, nilai) = rayon::join(|| bagian.get(n + 1).map(|b| baca_bagian(b, cache)).unwrap_or_default(), || mesin.nilai(&gambar));
+        for ((i, w), v) in kini.into_iter().zip(nilai?) {
+            cache.get_mut(&b[i].1).unwrap().wajah[w].benda = Some(v);
+        }
+        siap = berikut;
+        if n % 50 == 49 {
+            let _ = simpan_cache(cache);
+        }
+    }
+    simpan_cache(cache).map_err(|e| e.to_string())
+}
+
+/// Cari wajah dan sidiknya di foto-foto `perlu`, simpan ke cache.
+fn baca_wajah(perlu: &[(PathBuf, (u64, i64))], mut mesin: Mesin, kirim: &(dyn Fn(Pesan) + Sync), cache: &mut Cache) -> Result<(), String> {
+    let kunci = |p: &Path| p.to_string_lossy().to_string();
 
     // foto berikutnya dibaca (di semua inti prosesor) sambil foto sekarang diproses mesin wajah
     const POTONG: usize = 16;
@@ -118,7 +203,7 @@ pub fn pindai(folder: &Path, muat: &dyn Fn() -> Result<Mesin, String>, kirim: &(
                             wajah: mesin
                                 .wajah(g, || crate::wajah::baca_penuh(p))?
                                 .into_iter()
-                                .map(|w| WajahSimpan { bbox: w.bbox, skor: w.skor, emb: w.emb.iter().map(|&v| half::f16::from_f32(v)).collect() })
+                                .map(|w| WajahSimpan { bbox: w.bbox, skor: w.skor, emb: w.emb.iter().map(|&v| half::f16::from_f32(v)).collect(), benda: None })
                                 .collect(),
                         },
                     });
@@ -134,8 +219,7 @@ pub fn pindai(folder: &Path, muat: &dyn Fn() -> Result<Mesin, String>, kirim: &(
             let _ = simpan_cache(cache);
         }
     }
-    simpan_cache(cache).map_err(|e| format!("Cache tidak bisa disimpan: {e}"))?;
-    Ok(kelompok_tersimpan(&crate::data::folder_data().join("kelompok.bin"), &daftar, cache, kirim))
+    simpan_cache(cache).map_err(|e| format!("Cache tidak bisa disimpan: {e}"))
 }
 
 /// Naikkan kalau aturan di `kelompokkan` berubah, supaya hasil yang tersimpan dihitung ulang.
@@ -185,7 +269,7 @@ fn susun_hasil(daftar: &[PathBuf], cache: &Cache, isi: Vec<(Vec<f32>, Vec<(usize
         .iter()
         .map(|p| Foto {
             path: p.clone(),
-            wajah: cache.get(&p.to_string_lossy().to_string()).map(|c| c.wajah.iter().map(|w| WajahFoto { bbox: w.bbox, kel: None }).collect()).unwrap_or_default(),
+            wajah: cache.get(&p.to_string_lossy().to_string()).map(|c| c.wajah.iter().map(|w| WajahFoto { bbox: w.bbox, kel: None, sembunyi: false, patung: false }).collect()).unwrap_or_default(),
         })
         .collect();
     let mut kelompok = vec![];
@@ -269,7 +353,7 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache, lapor: &(dyn Fn(f32) + Syn
             for (wi, w) in c.wajah.iter().enumerate() {
                 if w.skor < MIN_SKOR || w.bbox[2] - w.bbox[0] < MIN_LEBAR {
                     kecil.push((fi, wi, w.emb.iter().map(|v| v.to_f32()).collect()));
-                    wajah.push(WajahFoto { bbox: w.bbox, kel: None });
+                    wajah.push(WajahFoto { bbox: w.bbox, kel: None, sembunyi: false, patung: false });
                     continue;
                 }
                 let emb: Vec<f32> = w.emb.iter().map(|v| v.to_f32()).collect();
@@ -294,7 +378,7 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache, lapor: &(dyn Fn(f32) + Syn
                 if w.skor >= KUALITAS_GABUNG {
                     jangkar[k].push(emb);
                 }
-                wajah.push(WajahFoto { bbox: w.bbox, kel: Some(k) });
+                wajah.push(WajahFoto { bbox: w.bbox, kel: Some(k), sembunyi: false, patung: false });
             }
         }
         foto.push(Foto { path: p.clone(), wajah });
@@ -579,11 +663,11 @@ mod tes {
 
     #[test]
     fn kelompok_urut_terbesar() {
-        let w = |arah, geser| WajahSimpan { bbox: [0.0, 0.0, 100.0, 100.0], skor: 0.9, emb: emb(arah, geser) };
-        let kecil = WajahSimpan { bbox: [0.0, 0.0, 10.0, 10.0], skor: 0.9, emb: emb(0, 0.0) };
+        let w = |arah, geser| WajahSimpan { bbox: [0.0, 0.0, 100.0, 100.0], skor: 0.9, emb: emb(arah, geser), benda: None };
+        let kecil = WajahSimpan { bbox: [0.0, 0.0, 10.0, 10.0], skor: 0.9, emb: emb(0, 0.0), benda: None };
         let mut cache = Cache::new();
         let daftar: Vec<PathBuf> = ["a.jpg", "b.jpg", "c.jpg", "d.jpg"].iter().map(PathBuf::from).collect();
-        cache.insert("d.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![WajahSimpan { bbox: [0.0, 0.0, 10.0, 10.0], skor: 0.9, emb: emb(6, 0.0) }] });
+        cache.insert("d.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![WajahSimpan { bbox: [0.0, 0.0, 10.0, 10.0], skor: 0.9, emb: emb(6, 0.0), benda: None }] });
         cache.insert("a.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![w(0, 0.0), w(3, 0.0)] });
         cache.insert("b.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![w(3, 0.1), kecil] });
         cache.insert("c.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![w(3, 0.2)] });
@@ -653,7 +737,7 @@ mod tes_tersimpan {
     fn kelompok_dipakai_ulang_selama_isinya_sama() {
         let file = std::env::temp_dir().join(format!("tw-kelompok-{}.bin", std::process::id()));
         let _ = std::fs::remove_file(&file);
-        let wajah = |i: usize| WajahSimpan { bbox: [0.0, 0.0, 90.0, 90.0], skor: 0.9, emb: (0..32).map(|j| half::f16::from_f32((i == j) as u8 as f32)).collect() };
+        let wajah = |i: usize| WajahSimpan { bbox: [0.0, 0.0, 90.0, 90.0], skor: 0.9, emb: (0..32).map(|j| half::f16::from_f32((i == j) as u8 as f32)).collect(), benda: None };
         let mut cache = Cache::new();
         for (nama, i) in [("a.jpg", 0), ("b.jpg", 1), ("c.jpg", 0)] {
             cache.insert(nama.into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![wajah(i)] });
@@ -702,5 +786,22 @@ mod tes_tersimpan {
             let h = kelompok_tersimpan(&crate::data::folder_data().join("kelompok.bin"), &daftar, &cache, &|_| {});
             println!("U tersimpan ke-{i} {:?} kartu={}", t.elapsed(), h.kelompok.len());
         }
+    }
+}
+
+#[cfg(test)]
+mod tes_subjek {
+    use super::*;
+
+    #[test]
+    fn hanya_subjek_utama_dan_yang_dekat() {
+        let w = |lebar: f32, skor, benda| WajahSimpan { bbox: [0.0, 0.0, lebar, lebar], skor, emb: vec![], benda };
+        // subjek, teman di sebelah, orang latar, wajah meragukan, patung besar
+        let wajah = vec![w(100.0, 0.9, Some(0.5)), w(45.0, 0.8, None), w(30.0, 0.9, None), w(90.0, 0.6, None), w(300.0, 0.8, Some(9.9))];
+        let foto = |n: usize| Foto { path: "a.jpg".into(), wajah: (0..n).map(|_| WajahFoto { bbox: [0.0; 4], kel: Some(0), sembunyi: false, patung: false }).collect() };
+        let mut hasil = Hasil { foto: vec![foto(5)], kelompok: vec![] };
+        let cache = Cache::from([("a.jpg".to_string(), Rekaman { sig: (0, 0), gagal: false, wajah })]);
+        sembunyikan(&mut hasil, &cache);
+        assert_eq!(hasil.foto[0].wajah.iter().map(|w| w.sembunyi).collect::<Vec<_>>(), [false, false, true, true, true]);
     }
 }

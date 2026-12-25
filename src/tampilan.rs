@@ -569,6 +569,7 @@ impl App {
         self.proses = Some(Proses { judul: "Membuka album…".into(), n: 0, total: 0, unduh: None, kelompok: None });
         self.rx_pindai = Some(rx);
         self.album.simpan.folder = Some(folder.clone());
+        let contoh = self.album.simpan.contoh.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let kirim = |m: Pesan| {
@@ -581,7 +582,7 @@ impl App {
                 }
                 crate::wajah::Mesin::muat(&crate::model::folder_model())
             };
-            match crate::pindai::pindai(&folder, &muat, &kirim, &mut cache) {
+            match crate::pindai::pindai(&folder, &muat, &contoh, &kirim, &mut cache) {
                 Ok(h) => kirim(Pesan::Selesai(Box::new(h), cache)),
                 Err(e) => kirim(Pesan::Gagal(e)),
             }
@@ -601,6 +602,7 @@ impl App {
                 Pesan::Unduh(a, b) => {
                     if let Some(p) = &mut self.proses {
                         p.judul = "Mengunduh pengenal wajah…".into();
+                        p.kelompok = None;
                         p.unduh = Some((a, b));
                     }
                 }
@@ -618,6 +620,15 @@ impl App {
                         p.unduh = None;
                         p.total = total;
                         p.kelompok = Some(f);
+                    }
+                }
+                Pesan::Periksa(n, total) => {
+                    if let Some(p) = &mut self.proses {
+                        p.judul = "Menyaring patung dan gambar…".into();
+                        p.unduh = None;
+                        p.kelompok = None;
+                        p.n = n;
+                        p.total = total;
                     }
                 }
                 Pesan::Selesai(h, cache) => {
@@ -746,7 +757,7 @@ impl App {
             let mut wajah = vec![];
             for (wi, x) in f.wajah.iter().enumerate() {
                 kelompok[x.orang].anggota.push((fi, wi));
-                wajah.push(WajahFoto { bbox: x.bbox, kel: Some(x.orang) });
+                wajah.push(WajahFoto { bbox: x.bbox, kel: Some(x.orang), sembunyi: false, patung: false });
             }
             foto.push(Foto { path: folder.join(&f.file), wajah });
         }
@@ -1535,7 +1546,7 @@ impl App {
             if penuh {
                 for (wi, wj) in foto.wajah.iter().enumerate() {
                     let nama = self.album.nama_wajah(fi, wi);
-                    if wj.kel.is_none() && nama.is_none() {
+                    if (wj.kel.is_none() || wj.sembunyi) && nama.is_none() {
                         continue;
                     }
                     let b = wj.bbox;
@@ -1809,7 +1820,7 @@ mod tes {
     fn tombol_bukan_dia_bisa_diklik() {
         let ctx = egui::Context::default();
         let mut app = App::kosong(ctx.clone(), Simpanan::default());
-        let foto = (0..2).map(|i| Foto { path: format!("tidak-ada-{i}.jpg").into(), wajah: vec![WajahFoto { bbox: [0.0, 0.0, 9.0, 9.0], kel: Some(0) }] }).collect();
+        let foto = (0..2).map(|i| Foto { path: format!("tidak-ada-{i}.jpg").into(), wajah: vec![WajahFoto { bbox: [0.0, 0.0, 9.0, 9.0], kel: Some(0), sembunyi: false, patung: false }] }).collect();
         app.album.hasil = Hasil { foto, kelompok: vec![Kelompok { cent: vec![1.0], anggota: vec![(0, 0), (1, 0)], nama: None, campur: false }] };
         let siapa = Siapa::Kelompok(0);
         let layar = Rect::from_min_size(Pos2::ZERO, vec2(380.0, 400.0));

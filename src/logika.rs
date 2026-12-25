@@ -40,7 +40,8 @@ impl Album {
         if let Some(k) = self.simpan.koreksi.get(&kunci_wajah(&self.hasil.foto[fi].path, wi)) {
             return k.clone();
         }
-        self.hasil.foto[fi].wajah[wi].kel.and_then(|k| self.hasil.kelompok[k].nama.clone())
+        let w = &self.hasil.foto[fi].wajah[wi];
+        w.kel.filter(|_| !w.patung).and_then(|k| self.hasil.kelompok[k].nama.clone())
     }
 
     /// Nama yang ditambahkan sendiri ke satu foto.
@@ -98,7 +99,7 @@ impl Album {
                     }
                     None => {
                         let kor = self.simpan.koreksi.contains_key(&kunci_wajah(&f.path, wi));
-                        if let (Some(k), false) = (f.wajah[wi].kel, kor) {
+                        if let (Some(k), false) = (f.wajah[wi].kel, kor || f.wajah[wi].sembunyi) {
                             let e = tanpa.entry(k).or_insert_with(|| (BTreeSet::new(), w, 0));
                             e.0.insert(fi);
                             e.2 += 1;
@@ -297,7 +298,7 @@ mod tes {
     use crate::pindai::{Foto, Kelompok, WajahFoto};
 
     fn album() -> Album {
-        let w = |kel| WajahFoto { bbox: [0.0, 0.0, 50.0, 50.0], kel };
+        let w = |kel| WajahFoto { bbox: [0.0, 0.0, 50.0, 50.0], kel, sembunyi: false, patung: false };
         let foto = vec![
             Foto { path: "a.jpg".into(), wajah: vec![w(Some(0)), w(Some(1))] },
             Foto { path: "b.jpg".into(), wajah: vec![w(Some(0))] },
@@ -405,8 +406,8 @@ mod tes_urutan {
         let mut foto = vec![];
         for (i, a) in sudut.iter().enumerate() {
             let emb = [a.cos(), a.sin()].map(half::f16::from_f32).to_vec();
-            cache.insert(format!("{i}.jpg"), Rekaman { sig: (0, 0), gagal: false, wajah: vec![WajahSimpan { bbox, skor: 0.9, emb }] });
-            foto.push(Foto { path: format!("{i}.jpg").into(), wajah: vec![WajahFoto { bbox, kel: Some(0) }] });
+            cache.insert(format!("{i}.jpg"), Rekaman { sig: (0, 0), gagal: false, wajah: vec![WajahSimpan { bbox, skor: 0.9, emb, benda: None }] });
+            foto.push(Foto { path: format!("{i}.jpg").into(), wajah: vec![WajahFoto { bbox, kel: Some(0), sembunyi: false, patung: false }] });
         }
         let kelompok = vec![Kelompok { cent: vec![1.0, 0.0], anggota: (0..5).map(|i| (i, 0)).collect(), nama: Some("Ibu".into()), campur: false }];
         let mut a = Album { hasil: Hasil { foto, kelompok }, simpan: Simpanan::default() };
@@ -418,6 +419,22 @@ mod tes_urutan {
         a.simpan.koreksi.clear();
         a.hasil.kelompok[0].nama = None;
         assert_eq!(a.kemiripan_foto(&Siapa::Kelompok(0), &cache).len(), 5);
+    }
+
+    /// Wajah latar tidak jadi kartu, tapi ikut bernama begitu kartunya diberi nama.
+    #[test]
+    fn wajah_tersembunyi_ikut_kalau_bernama() {
+        let foto = |i: usize, sembunyi| Foto { path: format!("{i}.jpg").into(), wajah: vec![WajahFoto { bbox: [0.0, 0.0, 9.0, 9.0], kel: Some(i / 2), sembunyi, patung: false }] };
+        let kel = |a: usize| Kelompok { cent: vec![1.0], anggota: vec![(a, 0), (a + 1, 0)], nama: None, campur: false };
+        let hasil = Hasil { foto: vec![foto(0, false), foto(1, true), foto(2, true), foto(3, true)], kelompok: vec![kel(0), kel(2)] };
+        let mut a = Album { hasil, simpan: Simpanan::default() };
+        let o = a.orang(1);
+        assert!(o.len() == 1 && o[0].foto == vec![0]);
+        a.beri_nama_kelompok(0, "Ibu");
+        assert_eq!(a.orang(1)[0].foto, vec![0, 1]);
+        // patung di kartu yang bernama tidak ikut namanya, dan tidak jadi kartu sendiri
+        a.hasil.foto[1].wajah[0].patung = true;
+        assert!(a.orang(1).len() == 1 && a.orang(1)[0].foto == vec![0]);
     }
 
     /// Data sungguhan: di urutan ke berapa wajah yang pernah dikeluarkan pengguna ("Bukan dia")? 0% = paling atas.

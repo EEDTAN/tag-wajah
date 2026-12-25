@@ -228,7 +228,7 @@ pub fn folder_program() -> PathBuf {
 
 static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
 
-fn siapkan_ort() -> Result<(), String> {
+pub fn siapkan_ort() -> Result<(), String> {
     static SIAP: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     SIAP.get_or_init(|| {
         let dir = std::env::var_os("TW_ORT_DIR").map(PathBuf::from).unwrap_or_else(folder_program);
@@ -242,7 +242,7 @@ fn siapkan_ort() -> Result<(), String> {
 
 /// `ukuran`: kunci dimensi bebas model (tinggi dan lebar "?" di det_10g, jumlah wajah "None" di w600k_r50).
 /// `gpu`: pakai kartu grafis lewat DirectML (NVIDIA/AMD/Intel).
-fn sesi(file: &Path, ukuran: Option<(&str, usize)>, gpu: bool) -> Result<Session, String> {
+pub fn sesi(file: &Path, ukuran: Option<(&str, usize)>, gpu: bool) -> Result<Session, String> {
     let mut b = Session::builder(ENV.get().expect("onnxruntime belum dimuat")).map_err(|e| e.to_string())?;
     if gpu {
         use ort::ep::directml::{DirectML, PerformancePreference};

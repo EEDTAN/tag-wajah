@@ -63,6 +63,8 @@ pub struct WajahSimpan {
     pub bbox: [f32; 4],
     pub skor: f32,
     pub emb: Vec<half::f16>,
+    /// nilai "bukan orang sungguhan" (patung.rs); None = belum diperiksa
+    pub benda: Option<f32>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -75,15 +77,25 @@ pub struct Rekaman {
 
 pub type Cache = HashMap<String, Rekaman>;
 
-/// v3 (1.2.8): tanpa badan orang, sidik wajah kecil dari foto ukuran asli, sidik asli + cermin.
-/// Cache lama dibuang supaya semua foto dipindai ulang.
-const FILE_CACHE: &str = "cache3.bin";
+const FILE_CACHE: &str = "cache4.bin";
+/// v3 (1.2.8 sampai 1.2.13): sama, tanpa `benda`. Dipindahkan ke v4 supaya foto tidak perlu dipindai ulang.
+const FILE_CACHE3: &str = "cache3.bin";
 
 pub fn muat_cache() -> Cache {
+    let dir = folder_data();
     for lama in ["cache.bin", "cache2.bin"] {
-        let _ = fs::remove_file(folder_data().join(lama));
+        let _ = fs::remove_file(dir.join(lama));
     }
-    fs::read(folder_data().join(FILE_CACHE)).ok().and_then(|b| bincode::deserialize(&b).ok()).unwrap_or_default()
+    if let Some(c) = fs::read(dir.join(FILE_CACHE)).ok().and_then(|b| bincode::deserialize(&b).ok()) {
+        let _ = fs::remove_file(dir.join(FILE_CACHE3));
+        return c;
+    }
+    type Wajah3 = ([f32; 4], f32, Vec<half::f16>);
+    type Rekaman3 = ((u64, i64), bool, Vec<Wajah3>);
+    let lama: HashMap<String, Rekaman3> = fs::read(dir.join(FILE_CACHE3)).ok().and_then(|b| bincode::deserialize(&b).ok()).unwrap_or_default();
+    lama.into_iter()
+        .map(|(k, (sig, gagal, w))| (k, Rekaman { sig, gagal, wajah: w.into_iter().map(|(bbox, skor, emb)| WajahSimpan { bbox, skor, emb, benda: None }).collect() }))
+        .collect()
 }
 
 pub fn simpan_cache(c: &Cache) -> std::io::Result<()> {

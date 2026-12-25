@@ -27,7 +27,7 @@ pub fn unduh(lapor: &dyn Fn(u64, u64)) -> Result<(), String> {
     Ok(())
 }
 
-fn ambil(url: &str, part: &std::path::Path, lapor: &dyn Fn(u64, u64)) -> Result<(), String> {
+pub fn ambil(url: &str, part: &std::path::Path, lapor: &dyn Fn(u64, u64)) -> Result<(), String> {
     let mut r = ureq::get(url).header("User-Agent", "TagWajah").call().map_err(|e| e.to_string())?;
     let total = r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(0);
     let mut baca = r.body_mut().as_reader();

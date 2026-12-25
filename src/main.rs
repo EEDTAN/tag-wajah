@@ -3,6 +3,7 @@
 mod data;
 mod logika;
 mod model;
+mod patung;
 mod pindai;
 mod tag;
 mod tampilan;
@@ -20,9 +21,10 @@ fn uji_mandiri(folder: &str, hasil: &str) {
         if !model::ada() {
             model::unduh(&|_, _| {})?;
         }
-        let h = pindai::pindai(&PathBuf::from(folder), &|| wajah::Mesin::muat(&model::folder_model()), &|_| {}, &mut Default::default())?;
+        let h = pindai::pindai(&PathBuf::from(folder), &|| wajah::Mesin::muat(&model::folder_model()), &Default::default(), &|_| {}, &mut Default::default())?;
         let wajah: usize = h.foto.iter().map(|f| f.wajah.iter().filter(|w| w.kel.is_some()).count()).sum();
-        Ok(format!("OK foto={} wajah={} kelompok={}", h.foto.len(), wajah, h.kelompok.len()))
+        let tampil: usize = h.foto.iter().map(|f| f.wajah.iter().filter(|w| !w.sembunyi).count()).sum();
+        Ok(format!("OK foto={} wajah={} tampil={} kelompok={}", h.foto.len(), wajah, tampil, h.kelompok.len()))
     })()
     .unwrap_or_else(|e| format!("GAGAL {e}"));
     let _ = std::fs::remove_dir_all(&tmp);
