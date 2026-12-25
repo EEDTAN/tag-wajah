@@ -474,11 +474,11 @@ struct Demo {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext) -> App {
-        pasang_gaya(&cc.egui_ctx);
-        let mut app = App {
-            ctx: cc.egui_ctx.clone(),
-            album: Album { hasil: Hasil::default(), simpan: Simpanan::muat() },
+    fn kosong(ctx: egui::Context, simpan: Simpanan) -> App {
+        pasang_gaya(&ctx);
+        App {
+            ctx,
+            album: Album { hasil: Hasil::default(), simpan },
             cache: None,
             halaman: Halaman::Orang,
             saring: Saring::Semua,
@@ -496,7 +496,11 @@ impl App {
             versi: 0,
             ringkas: None,
             demo: None,
-        };
+        }
+    }
+
+    pub fn new(cc: &eframe::CreationContext) -> App {
+        let mut app = App::kosong(cc.egui_ctx.clone(), Simpanan::muat());
         if let Ok(d) = std::env::var("TW_DEMO") {
             app.muat_demo(&PathBuf::from(d));
         } else if let Some(f) = app.album.simpan.folder.clone().filter(|f| f.is_dir()) {
@@ -1294,7 +1298,7 @@ impl App {
                             if !ui.is_rect_visible(r) {
                                 continue;
                             }
-                            let h = ui.ctx().animate_bool(Id::unique(("foto", fi)), resp.hovered());
+                            let h = ui.ctx().animate_bool(Id::unique(("foto", fi)), ui.rect_contains_pointer(r));
                             let p = ui.painter();
                             bayangan(p, r, 22.0, 0.2 + h * 0.7);
                             match self.pemuat.ambil(Kunci::Kotak(fi), &self.album) {
@@ -1788,5 +1792,51 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.album.simpan.simpan();
+    }
+}
+
+#[cfg(test)]
+mod tes {
+    use super::*;
+    use crate::pindai::{Foto, Kelompok, WajahFoto};
+
+    /// Tombol "Bukan dia" harus tetap ada saat mouse diam di atasnya, dan kliknya tidak membuka foto.
+    #[test]
+    fn tombol_bukan_dia_bisa_diklik() {
+        let ctx = egui::Context::default();
+        let mut app = App::kosong(ctx.clone(), Simpanan::default());
+        let foto = (0..2).map(|i| Foto { path: format!("tidak-ada-{i}.jpg").into(), wajah: vec![WajahFoto { bbox: [0.0, 0.0, 9.0, 9.0], kel: Some(0) }] }).collect();
+        app.album.hasil = Hasil { foto, kelompok: vec![Kelompok { cent: vec![1.0], anggota: vec![(0, 0), (1, 0)], nama: None, campur: false }] };
+        let siapa = Siapa::Kelompok(0);
+        let layar = Rect::from_min_size(Pos2::ZERO, vec2(380.0, 400.0));
+        let mut t = 0.0;
+        let mut maju = |app: &mut App, events: Vec<egui::Event>| {
+            t += 0.05;
+            let mut hasil = None;
+            let input = egui::RawInput { screen_rect: Some(layar), time: Some(t), predicted_dt: 0.05, events, ..Default::default() };
+            ctx.run_ui(input, |ui| hasil = hasil.or(app.grid_foto(ui, layar, &[0, 1], Some(&siapa)))).textures_delta.clear();
+            hasil
+        };
+        let klik = |pos, pressed| vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+        // foto pertama: x 12..~185, y 12..~185; tombolnya di 44 px paling bawah
+        let (tengah, tombol) = (pos2(90.0, 70.0), pos2(90.0, 160.0));
+        for _ in 0..3 {
+            maju(&mut app, vec![]);
+        }
+        for pos in [tengah, tombol] {
+            maju(&mut app, vec![egui::Event::PointerMoved(pos)]);
+            for _ in 0..40 {
+                maju(&mut app, vec![]);
+                assert!(pos == tengah || ctx.read_response(Id::unique(("bukan", 0usize))).is_some(), "tombol menghilang");
+            }
+        }
+        maju(&mut app, klik(tombol, true));
+        assert_eq!(maju(&mut app, klik(tombol, false)), Some(0));
+        assert!(app.lihat.is_none());
+        // klik di luar tombol tetap membuka foto
+        maju(&mut app, vec![egui::Event::PointerMoved(tengah)]);
+        maju(&mut app, klik(tengah, true));
+        assert_eq!(maju(&mut app, klik(tengah, false)), None);
+        assert!(app.lihat.is_some());
     }
 }
