@@ -217,7 +217,7 @@ fn titik_avx2(a: &[f32], b: &[f32]) -> f32 {
     titik_isi(a, b)
 }
 
-fn titik(a: &[f32], b: &[f32]) -> f32 {
+pub fn titik(a: &[f32], b: &[f32]) -> f32 {
     if std::is_x86_feature_detected!("avx2") {
         // SAFETY: dukungan AVX2 baru saja dicek
         unsafe { titik_avx2(a, b) }

@@ -1,10 +1,10 @@
 //! Siapa ada di foto mana: gabungan hasil pindai, nama kelompok, dan koreksi pengguna. Tanpa tampilan, supaya mudah dites.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use crate::data::{Simpanan, kunci_wajah};
-use crate::pindai::{Hasil, kenali};
+use crate::data::{Cache, Simpanan, kunci_wajah};
+use crate::pindai::{Hasil, KUALITAS_GABUNG, MIN_LEBAR, kenali, titik};
 
 pub struct Album {
     pub hasil: Hasil,
@@ -125,6 +125,49 @@ impl Album {
         t.sort_by_key(|o| std::cmp::Reverse(o.foto.len()));
         out.extend(t);
         out
+    }
+
+    /// Kemiripan wajah orang ini di tiap foto dengan rata-rata wajahnya yang lain: makin kecil makin meragukan.
+    /// Foto yang namanya diisi sendiri tidak ada di hasil, karena sudah dipastikan pengguna.
+    pub fn kemiripan_foto(&self, siapa: &Siapa, cache: &Cache) -> HashMap<usize, f32> {
+        let mut wajah: Vec<(usize, bool, Vec<f32>)> = vec![]; // (foto, sudah dipastikan, sidik)
+        let mut jelas: Vec<bool> = vec![];
+        for (fi, f) in self.hasil.foto.iter().enumerate() {
+            let Some(r) = cache.get(&f.path.to_string_lossy().to_string()) else { continue };
+            for (wi, w) in r.wajah.iter().enumerate().take(f.wajah.len()) {
+                let kor = self.simpan.koreksi.contains_key(&kunci_wajah(&f.path, wi));
+                let milik = match siapa {
+                    Siapa::Nama(n) => self.nama_wajah(fi, wi).as_deref() == Some(n),
+                    Siapa::Kelompok(k) => !kor && f.wajah[wi].kel == Some(*k),
+                };
+                if milik {
+                    let mut e: Vec<f32> = w.emb.iter().map(|v| v.to_f32()).collect();
+                    let n = titik(&e, &e).sqrt().max(1e-9);
+                    e.iter_mut().for_each(|v| *v /= n);
+                    jelas.push(w.skor >= KUALITAS_GABUNG && w.bbox[2] - w.bbox[0] >= MIN_LEBAR);
+                    wajah.push((fi, kor, e));
+                }
+            }
+        }
+        // wajah buram/kecil tidak ikut menentukan rata-rata, kecuali memang tidak ada yang jelas
+        if jelas.iter().filter(|&&j| j).count() < 2 {
+            jelas.fill(true);
+        }
+        let mut jumlah = vec![0f32; wajah.first().map_or(0, |w| w.2.len())];
+        for ((_, _, e), _) in wajah.iter().zip(&jelas).filter(|(_, j)| **j) {
+            jumlah.iter_mut().zip(e).for_each(|(a, b)| *a += b);
+        }
+        let mut hasil = HashMap::new();
+        for ((fi, kor, e), j) in wajah.iter().zip(&jelas) {
+            if *kor {
+                continue;
+            }
+            // wajah ini sendiri tidak ikut dihitung sebagai pembanding
+            let lain: Vec<f32> = if *j { jumlah.iter().zip(e).map(|(a, b)| a - b).collect() } else { jumlah.clone() };
+            let s = titik(&lain, e) / titik(&lain, &lain).sqrt().max(1e-9);
+            hasil.entry(*fi).and_modify(|v: &mut f32| *v = v.min(s)).or_insert(s);
+        }
+        hasil
     }
 
     /// Nama-nama yang dikenal, urut abjad.
@@ -344,5 +387,70 @@ mod tes {
         a.kenali_semua();
         assert_eq!(a.hasil.kelompok[0].nama.as_deref(), Some("Mama"));
         assert_eq!(a.hasil.kelompok[1].nama, None);
+    }
+}
+
+#[cfg(test)]
+mod tes_urutan {
+    use super::*;
+    use crate::data::{Rekaman, WajahSimpan};
+    use crate::pindai::{Foto, Kelompok, WajahFoto};
+
+    #[test]
+    fn wajah_paling_beda_paling_meragukan() {
+        // sudut wajah: tiga mirip, satu jauh, satu jauh tapi sudah dipastikan sendiri
+        let sudut = [0.0f32, 0.1, -0.1, 1.2, 1.3];
+        let bbox = [0.0, 0.0, 90.0, 90.0];
+        let mut cache = Cache::new();
+        let mut foto = vec![];
+        for (i, a) in sudut.iter().enumerate() {
+            let emb = [a.cos(), a.sin()].map(half::f16::from_f32).to_vec();
+            cache.insert(format!("{i}.jpg"), Rekaman { sig: (0, 0), gagal: false, wajah: vec![WajahSimpan { bbox, skor: 0.9, emb }] });
+            foto.push(Foto { path: format!("{i}.jpg").into(), wajah: vec![WajahFoto { bbox, kel: Some(0) }] });
+        }
+        let kelompok = vec![Kelompok { cent: vec![1.0, 0.0], anggota: (0..5).map(|i| (i, 0)).collect(), nama: Some("Ibu".into()), campur: false }];
+        let mut a = Album { hasil: Hasil { foto, kelompok }, simpan: Simpanan::default() };
+        a.koreksi(4, 0, Some("Ibu"));
+        let k = a.kemiripan_foto(&Siapa::Nama("Ibu".into()), &cache);
+        assert!(k.len() == 4 && !k.contains_key(&4));
+        assert!((0..3).all(|i| k[&3] < k[&i]));
+        // kartu yang belum bernama juga diurutkan
+        a.simpan.koreksi.clear();
+        a.hasil.kelompok[0].nama = None;
+        assert_eq!(a.kemiripan_foto(&Siapa::Kelompok(0), &cache).len(), 5);
+    }
+
+    /// Data sungguhan: di urutan ke berapa wajah yang pernah dikeluarkan pengguna ("Bukan dia")? 0% = paling atas.
+    /// TW_DATA=<salinan data>, `cargo test --release posisi -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn posisi_yang_pernah_dikeluarkan() {
+        let simpan = Simpanan::muat();
+        let cache = crate::data::muat_cache();
+        let folder = simpan.folder.clone().unwrap();
+        let mut daftar: Vec<PathBuf> = cache.keys().map(PathBuf::from).filter(|p| p.starts_with(&folder)).collect();
+        daftar.sort();
+        let mut a = Album { hasil: crate::pindai::kelompokkan(&daftar, &cache, &|_| {}), simpan };
+        a.kenali_semua();
+        let salah: BTreeSet<usize> = (0..daftar.len()).filter(|&fi| (0..a.hasil.foto[fi].wajah.len()).any(|wi| a.simpan.koreksi.get(&kunci_wajah(&daftar[fi], wi)).is_some_and(|k| k.is_none()))).collect();
+        // anggap belum pernah dikoreksi
+        let kor = std::mem::take(&mut a.simpan.koreksi);
+        let mut persen = vec![];
+        for k in 0..a.hasil.kelompok.len() {
+            let keluar: Vec<usize> = a.hasil.kelompok[k].anggota.iter().filter(|&&(fi, wi)| kor.get(&kunci_wajah(&daftar[fi], wi)).is_some_and(|v| v.is_none())).map(|w| w.0).collect();
+            if keluar.is_empty() || a.hasil.kelompok[k].anggota.len() < 10 {
+                continue;
+            }
+            let m = a.kemiripan_foto(&Siapa::Kelompok(k), &cache);
+            for fi in keluar {
+                persen.push(100 * m.values().filter(|v| **v < m[&fi]).count() / m.len());
+            }
+        }
+        persen.sort();
+        println!("U foto dikoreksi={} diukur={} posisi%={persen:?}", salah.len(), persen.len());
+        let t = std::time::Instant::now();
+        let besar = a.orang(1).into_iter().max_by_key(|o| o.foto.len()).unwrap();
+        a.kemiripan_foto(&besar.siapa, &cache);
+        println!("U terbesar={} foto, hitung {:?}", besar.foto.len(), t.elapsed());
     }
 }

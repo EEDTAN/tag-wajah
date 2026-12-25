@@ -451,6 +451,8 @@ pub struct App {
     /// kartu "Siapa ini?" yang daftar namanya sedang terbuka (nomor kelompok)
     daftar_nama: Option<usize>,
     isian_detail: String,
+    /// kemiripan tiap foto di halaman orang, dihitung sekali saat dibuka supaya urutannya tidak teracak setelah "Bukan dia"
+    kemiripan: HashMap<usize, f32>,
     cari: BTreeSet<String>,
     lihat: Option<Lihat>,
     proses: Option<Proses>,
@@ -487,6 +489,7 @@ impl App {
             isian: HashMap::new(),
             daftar_nama: None,
             isian_detail: String::new(),
+            kemiripan: HashMap::new(),
             cari: BTreeSet::new(),
             lihat: None,
             proses: None,
@@ -832,6 +835,7 @@ impl App {
             Siapa::Nama(n) => n.clone(),
             Siapa::Kelompok(_) => String::new(),
         };
+        self.kemiripan = self.cache.as_ref().map(|c| self.album.kemiripan_foto(&s, c)).unwrap_or_default();
         self.halaman = Halaman::Detail(s);
     }
 
@@ -1213,48 +1217,38 @@ impl App {
             self.halaman = Halaman::Orang;
             return;
         };
-        let (wajah, foto) = o;
-        if self.tombol_kembali(ui, r.left_top() + vec2(64.0, 58.0)) {
+        let (wajah, mut foto) = o;
+        // paling meragukan di atas; foto yang dipastikan sendiri di bawah
+        let nilai = |fi: &usize| self.kemiripan.get(fi).copied().unwrap_or(f32::INFINITY);
+        foto.sort_by(|a, b| nilai(a).total_cmp(&nilai(b)));
+        // satu baris: kembali, wajah, isian nama, simpan, hapus nama
+        let y = r.top() + 54.0;
+        if self.tombol_kembali(ui, pos2(r.left() + 64.0, y)) {
             self.halaman = Halaman::Orang;
             return;
         }
         let p = ui.painter().clone();
-        let judul = match &siapa {
-            Siapa::Nama(n) => n.clone(),
-            Siapa::Kelompok(_) => "Siapa ini?".into(),
-        };
-        p.text(pos2(r.center().x, r.top() + 58.0), Align2::CENTER_CENTER, &judul, huruf(26.0, 1), TEKS);
-
-        // bagian atas: wajah besar di gumpalan merah muda, angka besar, isian nama
-        let atas = Rect::from_min_size(pos2(r.left() + 40.0, r.top() + 104.0), vec2(r.width() - 80.0, 230.0));
-        p.rect_filled(atas, 34.0, PINK);
-        let c = pos2(atas.left() + 130.0, atas.center().y);
-        p.circle_filled(c, 104.0, PINK_TUA);
         let tex = self.pemuat.ambil(kunci_kartu(wajah), &self.album);
-        wajah_bulat(ui, tex.as_ref(), c, 88.0, Color32::WHITE);
-        let x = atas.left() + 280.0;
-        p.text(pos2(x, atas.top() + 24.0), Align2::LEFT_TOP, format!("{:02}", foto.len()), huruf(58.0, 2), TEKS);
-        let pilf = Rect::from_min_size(pos2(x + 4.0, atas.top() + 104.0), vec2(96.0, 34.0));
-        p.rect_filled(pilf, 17.0, PEACH);
-        p.text(pilf.center(), Align2::CENTER_CENTER, "foto", huruf(16.0, 2), MARUN);
-
-        // isian nama + tombol simpan (seperti "Add To Cart")
-        let isian_r = Rect::from_min_size(pos2(x, atas.bottom() - 74.0), vec2((atas.right() - x - 300.0).max(200.0), 52.0));
-        p.rect_filled(isian_r, 26.0, Color32::WHITE);
-        let te = taruh(ui, 
-            isian_r.shrink2(vec2(22.0, 15.0)),
-            TextEdit::singleline(&mut self.isian_detail).id(Id::unique("isi-detail")).hint_text("Ketik nama…").frame(egui::Frame::NONE).font(huruf(17.0, 0)).text_color(TEKS).margin(egui::Margin::ZERO),
+        wajah_bulat(ui, tex.as_ref(), pos2(r.left() + 128.0, y), 26.0, PINK_TUA);
+        let bernama = matches!(siapa, Siapa::Nama(_));
+        let hapus_r = Rect::from_min_size(pos2(r.right() - 40.0 - 116.0, y - 17.0), vec2(116.0, 34.0));
+        let kanan = if bernama { hapus_r.left() - 14.0 } else { r.right() - 40.0 };
+        let tombol = Rect::from_min_size(pos2(kanan - 210.0, y - 26.0), vec2(210.0, 52.0));
+        let isian_r = Rect::from_min_max(pos2(r.left() + 170.0, y - 24.0), pos2(tombol.left() - 12.0, y + 24.0));
+        p.rect_filled(isian_r, 24.0, PINK);
+        let te = taruh(
+            ui,
+            isian_r.shrink2(vec2(22.0, 13.0)),
+            TextEdit::singleline(&mut self.isian_detail).id(Id::unique("isi-detail")).hint_text("Siapa ini? Ketik nama…").frame(egui::Frame::NONE).font(huruf(17.0, 0)).text_color(TEKS).margin(egui::Margin::ZERO),
         );
         let enter = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        let tombol = Rect::from_min_size(pos2(isian_r.right() + 14.0, isian_r.top() - 4.0), vec2(250.0, 60.0));
-        let label = if matches!(siapa, Siapa::Kelompok(_)) { "Beri nama" } else { "Simpan nama" };
+        let label = if bernama { "Simpan nama" } else { "Beri nama" };
         let ada = !self.isian_detail.trim().is_empty();
         let simpan = tombol_pil(ui, tombol, label, Ikon::Centang, ada, false).clicked() || enter && ada;
         if let Siapa::Nama(n) = &siapa {
-            let hapus_r = Rect::from_min_size(pos2(atas.right() - 140.0, atas.top() + 24.0), vec2(116.0, 34.0));
             let hr = ui.interact(hapus_r, Id::unique("hapus-nama"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let hh = ui.ctx().animate_bool(hr.id, hr.hovered());
-            p.rect_filled(hapus_r, 17.0, Color32::WHITE.gamma_multiply(0.5 + 0.5 * hh));
+            p.rect_filled(hapus_r, 17.0, PINK.lerp_to_gamma(PINK_TUA, hh));
             p.text(hapus_r.center(), Align2::CENTER_CENTER, "Hapus nama", huruf(13.5, 1), MARUN);
             if hr.on_hover_text("Wajah ini jadi belum bernama lagi").clicked() {
                 self.album.ganti_nama(n, None);
@@ -1277,10 +1271,10 @@ impl App {
         }
 
         // daftar foto
-        let y = atas.bottom() + 34.0;
-        p.text(pos2(r.left() + 40.0, y), Align2::LEFT_CENTER, "Foto", huruf(22.0, 0), TEKS);
-        p.text(pos2(r.right() - 40.0, y), Align2::RIGHT_CENTER, "arahkan mouse ke foto yang salah, lalu klik  Bukan dia", huruf(14.0, 0), PUCAT);
-        let area = Rect::from_min_max(pos2(r.left() + 28.0, y + 22.0), pos2(r.right() - 16.0, r.bottom() - 12.0));
+        let y = r.top() + 104.0;
+        p.text(pos2(r.left() + 40.0, y), Align2::LEFT_CENTER, format!("{} foto, yang paling meragukan di atas", ribuan(foto.len())), huruf(15.0, 1), TEKS);
+        p.text(pos2(r.right() - 40.0, y), Align2::RIGHT_CENTER, "Salah orang? Klik  Bukan dia", huruf(14.0, 0), PUCAT);
+        let area = Rect::from_min_max(pos2(r.left() + 28.0, y + 12.0), pos2(r.right() - 16.0, r.bottom() - 12.0));
         if let Some(fi) = self.grid_foto(ui, area, &foto, Some(&siapa)) {
             self.album.keluarkan(&siapa, fi);
             self.berubah();
