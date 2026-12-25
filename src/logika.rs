@@ -123,7 +123,7 @@ impl Album {
         out.sort_by_key(|o| std::cmp::Reverse(o.foto.len()));
         let mut t: Vec<Orang> = tanpa
             .into_iter()
-            .filter(|(_, (_, _, n))| *n >= min_wajah)
+            .filter(|(k, (_, _, n))| *n >= min_wajah && (self.hasil.kelompok[*k].campur || self.muncul_lagi(*k)))
             .map(|(k, (f, w, _))| Orang { siapa: Siapa::Kelompok(k), foto: f.into_iter().collect(), wajah: w })
             .collect();
         // kartu kurang jelas di belakang
@@ -173,6 +173,12 @@ impl Album {
             hasil.entry(*fi).and_modify(|v: &mut f32| *v = v.min(s)).or_insert(s);
         }
         hasil
+    }
+
+    /// Wajahnya ada di minimal 2 foto (termasuk yang di latar). Orang berwajah jelas yang cuma lewat sekali tidak ditanyakan.
+    fn muncul_lagi(&self, k: usize) -> bool {
+        let mut foto = self.hasil.kelompok[k].anggota.iter().filter(|(fi, wi)| !self.simpan.koreksi.contains_key(&kunci_wajah(&self.hasil.foto[*fi].path, *wi))).map(|w| w.0);
+        foto.next().is_some_and(|a| foto.any(|b| b != a))
     }
 
     /// Kartu wajah yang tidak jelas (menyamping, buram, tertutup, kecil).
@@ -617,6 +623,20 @@ mod tes_urutan {
         println!("U terbesar={} foto, hitung {:?}", besar.foto.len(), t.elapsed());
     }
 
+    /// Orang berwajah jelas baru ditanyakan kalau ada di dua foto; yang kurang jelas atau sudah bernama selalu tampil.
+    #[test]
+    fn kartu_minimal_dua_foto() {
+        let foto = |i: usize, kel: &[usize]| Foto { path: format!("{i}.jpg").into(), wajah: kel.iter().map(|&k| WajahFoto { bbox: [0.0, 0.0, 9.0, 9.0], kel: Some(k), sembunyi: false, patung: false }).collect() };
+        let kel = |anggota, campur| Kelompok { cent: vec![1.0], anggota, nama: None, campur };
+        // 0: dua foto, 1: sekali, 2: sekali tapi kurang jelas, 3: dua wajah di satu foto
+        let hasil = Hasil { foto: vec![foto(0, &[0, 1, 3, 3]), foto(1, &[0, 2])], kelompok: vec![kel(vec![(0, 0), (1, 0)], false), kel(vec![(0, 1)], false), kel(vec![(1, 1)], true), kel(vec![(0, 2), (0, 3)], false)] };
+        let mut a = Album { hasil, simpan: Simpanan::default() };
+        let tampil = |a: &Album| a.orang(1).into_iter().map(|o| o.siapa).collect::<Vec<_>>();
+        assert_eq!(tampil(&a), [Siapa::Kelompok(0), Siapa::Kelompok(2)]);
+        a.beri_nama_kelompok(1, "Paman");
+        assert_eq!(tampil(&a), [Siapa::Nama("Paman".into()), Siapa::Kelompok(0), Siapa::Kelompok(2)]);
+    }
+
     /// Data sungguhan: berapa nama bertambah, dan apakah ada nama yang sudah tertulis yang hilang.
     /// TW_DATA=<salinan data>, `cargo test --release ukur_cocok -- --ignored --nocapture`.
     #[test]
@@ -640,6 +660,8 @@ mod tes_urutan {
         a.kenali_semua();
         a.kunci_tertulis();
         lapor("sebelum", &a);
+        let sekali = (0..a.hasil.kelompok.len()).filter(|&k| !a.hasil.kelompok[k].campur && a.hasil.kelompok[k].nama.is_none() && !a.muncul_lagi(k) && a.hasil.kelompok[k].anggota.iter().any(|&(f, w)| !a.hasil.foto[f].wajah[w].sembunyi)).count();
+        println!("U kartu jelas yang disembunyikan karena cuma di satu foto: {sekali}");
         let t = std::time::Instant::now();
         a.cocokkan(&cache);
         println!("U waktu {:?}", t.elapsed());
@@ -650,13 +672,16 @@ mod tes_urutan {
         let t = std::time::Instant::now();
         a.cocokkan(&cache);
         println!("U ulang {:?}", t.elapsed());
+        for (p, n, d) in a.rencana_tag().iter().take(40) {
+            println!("U belum tertulis: {} {n:?} dulu {d:?}", p.display());
+        }
     }
 
     /// Wajah menyamping ikut orang yang mirip, tapi tidak kalau orang itu sudah ada di foto yang sama atau meragukan.
     #[test]
     fn cocokkan_wajah_kurang_jelas() {
         use crate::data::{Mutu, Rekaman, WajahSimpan};
-        let mutu = |tajam| Some(Mutu { titik: [[30.0, 40.0], [70.0, 40.0], [50.0, 60.0], [35.0, 80.0], [65.0, 80.0]], tajam, norma: 40.0 });
+        let mutu = |norma| Some(Mutu { titik: [[30.0, 40.0], [70.0, 40.0], [50.0, 60.0], [35.0, 80.0], [65.0, 80.0]], tajam: 50.0, norma });
         let isi: Vec<Vec<([f32; 3], bool)>> = vec![
             vec![([1.0, 0.0, 0.0], true)],                             // Ibu
             vec![([1.0, 0.0, 0.0], true), ([0.8, 0.0, 0.6], false)],   // Ibu + wajah buram mirip Ibu: tidak boleh jadi Ibu juga
@@ -675,7 +700,7 @@ mod tes_urutan {
                 kelompok.push(Kelompok { cent: e.to_vec(), anggota: vec![(i, wi)], nama: jelas.then(|| if e[0] > 0.5 { "Ibu".into() } else { "Bapak".into() }), campur: !jelas });
                 wajah.push(WajahFoto { bbox, kel: Some(kelompok.len() - 1), sembunyi: false, patung: false });
             }
-            let simpan = w.iter().map(|(e, j)| WajahSimpan { bbox, skor: 0.9, emb: e.iter().map(|&v| half::f16::from_f32(v)).collect(), benda: None, mutu: mutu(if *j { 50.0 } else { 5.0 }) }).collect();
+            let simpan = w.iter().map(|(e, j)| WajahSimpan { bbox, skor: 0.9, emb: e.iter().map(|&v| half::f16::from_f32(v)).collect(), benda: None, mutu: mutu(if *j { 40.0 } else { 20.0 }) }).collect();
             cache.insert(path.to_string_lossy().to_string(), Rekaman { sig: (0, 0), gagal: false, wajah: simpan });
             foto.push(Foto { path, wajah });
         }

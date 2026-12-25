@@ -50,6 +50,8 @@ Kalau nanti kamu menambah foto baru ke folder yang sama dan memindai ulang, waja
 
 **Wajah menyamping atau buram tetap dicocokkan.** Kelompok dibentuk dari wajah yang jelas dulu. Wajah yang menyamping, buram, atau tertutup masker lalu dibandingkan dengan wajah-wajah tiap orang, dan masuk kalau cukup mirip. Yang mirip ke dua orang sekaligus tidak dipaksakan. Sisanya digabung dengan sesamanya di saringan **Kurang jelas** untuk kamu beri nama.
 
+**Orang yang cuma lewat tidak ditanyakan.** Wajah yang jelas baru jadi kartu kalau orangnya ada di minimal 2 foto. Wajah yang tidak jelas dan orang yang sudah bernama tetap tampil walaupun cuma sekali. Buram tidak masalah selama ciri wajahnya masih terbaca.
+
 **Nama yang sudah tertulis tidak berubah sendiri.** Setelah nama ditulis ke tag foto, hanya kamu yang bisa mengganti atau menghapusnya.
 
 **Gambar kecil disimpan di komputermu.** Foto dan wajah langsung muncul saat digulir, tanpa membaca foto aslinya lagi. Simpanannya ada di `%LOCALAPPDATA%\TagWajah\gambar`, sekitar 430 MB untuk 10.000 foto, dan boleh dihapus kapan saja.

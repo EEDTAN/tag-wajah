@@ -18,8 +18,7 @@ pub fn bisa_ditag(p: &Path) -> bool {
 const SKOR_MIN: f32 = 0.75; // keyakinan pendeteksi
 const LEBAR_MIN: f32 = 30.0; // foto dibaca setengah ukuran, jadi 60 piksel asli
 const HADAP_MIN: f32 = 0.2; // 1 = lurus ke kamera, 0 = menyamping
-const TAJAM_MIN: f32 = 15.0; // di bawah ini buram
-const NORMA_MIN: f32 = 35.0; // di bawah ini mesin wajah sendiri ragu (tertutup, gelap, rusak)
+const NORMA_MIN: f32 = 35.0; // cirinya terbaca, buram tidak apa; di bawah ini mesin wajah sendiri ragu (tertutup, gelap, rusak)
 const AMBANG_KABUR: f32 = 0.50; // wajah kurang jelas disatukan dengan sesamanya
 pub const AMBANG: f32 = 0.55; // kemiripan minimum untuk orang yang sama
 pub const AMBANG_GABUNG: f32 = 0.60; // tahap 2: kelompok digabung kalau 3 pasang wajah terbaiknya rata-rata semirip ini
@@ -123,7 +122,7 @@ pub fn hadap(t: &[[f32; 2]; 5]) -> f32 {
 pub fn cukup_jelas(w: &WajahSimpan) -> bool {
     w.skor >= SKOR_MIN
         && w.bbox[2] - w.bbox[0] >= LEBAR_MIN
-        && w.mutu.is_some_and(|m| hadap(&m.titik) >= HADAP_MIN && m.tajam >= TAJAM_MIN && m.norma >= NORMA_MIN)
+        && w.mutu.is_some_and(|m| hadap(&m.titik) >= HADAP_MIN && m.norma >= NORMA_MIN)
 }
 
 /// Wajah yang layak ditampilkan (bukan terlalu kecil atau meragukan).
@@ -257,7 +256,7 @@ fn baca_wajah(perlu: &[(PathBuf, (u64, i64))], mut mesin: Mesin, kirim: &(dyn Fn
 }
 
 /// Naikkan kalau aturan di `kelompokkan` berubah, supaya hasil yang tersimpan dihitung ulang.
-const VERSI_KELOMPOK: u32 = 3;
+const VERSI_KELOMPOK: u32 = 4;
 
 /// (sidik isi, [(cent, anggota, campur)])
 type Tersimpan = (u64, Vec<(Vec<f32>, Vec<(usize, usize)>, bool)>);
