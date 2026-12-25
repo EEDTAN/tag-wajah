@@ -48,6 +48,8 @@ Kalau nanti kamu menambah foto baru ke folder yang sama dan memindai ulang, waja
 
 **Hanya subjek utama yang ditanyakan.** Kartu **Siapa ini?** dibuat untuk wajah jelas yang paling besar di foto dan orang di dekatnya. Orang latar yang jauh, wajah yang tidak jelas, patung, boneka, dan kartun dilewati. Orang yang sudah kamu beri nama tetap dikenali walaupun wajahnya kecil. Penyaring patung kadang keliru; kalau ada orang yang terlewat, pakai **Tambah nama** di bawah ini.
 
+**Wajah yang tidak jelas tidak ditebak.** Hanya wajah yang jelas dan menghadap kamera yang dikelompokkan dan dikenali otomatis. Wajah yang menyamping, buram, atau tertutup masker jadi kartu terpisah di saringan **Kurang jelas**, untuk kamu tandai sendiri. Nama yang diisi di kartu itu hanya berlaku untuk wajah di kartu tersebut.
+
 **Tambah nama sendiri.** Kalau masih ada orang yang terlewat, buka fotonya lalu klik **Tambah nama** di pojok kanan bawah. Pilih namanya atau ketik nama baru. Saringan **Foto tanpa nama** di halaman utama menampilkan semua foto yang belum ada namanya, jadi mudah dicek satu per satu.
 
 ![Tambah nama sendiri](docs/tambah.png)

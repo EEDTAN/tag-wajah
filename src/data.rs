@@ -65,6 +65,19 @@ pub struct WajahSimpan {
     pub emb: Vec<half::f16>,
     /// nilai "bukan orang sungguhan" (patung.rs); None = belum diperiksa
     pub benda: Option<f32>,
+    /// None = dari versi lama, fotonya perlu dibaca ulang
+    pub mutu: Option<Mutu>,
+}
+
+/// Bahan untuk menilai kejelasan wajah.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Mutu {
+    /// mata kiri, mata kanan, hidung, ujung mulut kiri dan kanan
+    pub titik: [[f32; 2]; 5],
+    /// ragam Laplacian wajah 112x112 yang sudah diluruskan: kecil = buram
+    pub tajam: f32,
+    /// panjang vektor sidik sebelum dinormalkan: wajah yang sulit dikenali vektornya pendek
+    pub norma: f32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -77,24 +90,27 @@ pub struct Rekaman {
 
 pub type Cache = HashMap<String, Rekaman>;
 
-const FILE_CACHE: &str = "cache4.bin";
-/// v3 (1.2.8 sampai 1.2.13): sama, tanpa `benda`. Dipindahkan ke v4 supaya foto tidak perlu dipindai ulang.
-const FILE_CACHE3: &str = "cache3.bin";
+const FILE_CACHE: &str = "cache5.bin";
+/// v4 (1.2.14): sama, tanpa `mutu`. Fotonya dibaca ulang, tapi hasil pemeriksaan patungnya dipakai lagi.
+const FILE_CACHE4: &str = "cache4.bin";
 
 pub fn muat_cache() -> Cache {
     let dir = folder_data();
-    for lama in ["cache.bin", "cache2.bin"] {
+    for lama in ["cache.bin", "cache2.bin", "cache3.bin"] {
         let _ = fs::remove_file(dir.join(lama));
     }
     if let Some(c) = fs::read(dir.join(FILE_CACHE)).ok().and_then(|b| bincode::deserialize(&b).ok()) {
-        let _ = fs::remove_file(dir.join(FILE_CACHE3));
+        let _ = fs::remove_file(dir.join(FILE_CACHE4));
         return c;
     }
-    type Wajah3 = ([f32; 4], f32, Vec<half::f16>);
-    type Rekaman3 = ((u64, i64), bool, Vec<Wajah3>);
-    let lama: HashMap<String, Rekaman3> = fs::read(dir.join(FILE_CACHE3)).ok().and_then(|b| bincode::deserialize(&b).ok()).unwrap_or_default();
+    type Wajah4 = ([f32; 4], f32, Vec<half::f16>, Option<f32>);
+    type Rekaman4 = ((u64, i64), bool, Vec<Wajah4>);
+    let lama: HashMap<String, Rekaman4> = fs::read(dir.join(FILE_CACHE4)).ok().and_then(|b| bincode::deserialize(&b).ok()).unwrap_or_default();
     lama.into_iter()
-        .map(|(k, (sig, gagal, w))| (k, Rekaman { sig, gagal, wajah: w.into_iter().map(|(bbox, skor, emb)| WajahSimpan { bbox, skor, emb, benda: None }).collect() }))
+        .map(|(k, (sig, gagal, w))| {
+            let wajah = w.into_iter().map(|(bbox, skor, emb, benda)| WajahSimpan { bbox, skor, emb, benda, mutu: None }).collect();
+            (k, Rekaman { sig, gagal, wajah })
+        })
         .collect()
 }
 

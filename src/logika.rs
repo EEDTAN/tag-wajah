@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use crate::data::{Cache, Simpanan, kunci_wajah};
-use crate::pindai::{Hasil, KUALITAS_GABUNG, MIN_LEBAR, kenali, titik};
+use crate::pindai::{Hasil, cukup_jelas, kenali, titik};
 
 pub struct Album {
     pub hasil: Hasil,
@@ -123,7 +123,8 @@ impl Album {
             .filter(|(_, (_, _, n))| *n >= min_wajah)
             .map(|(k, (f, w, _))| Orang { siapa: Siapa::Kelompok(k), foto: f.into_iter().collect(), wajah: w })
             .collect();
-        t.sort_by_key(|o| std::cmp::Reverse(o.foto.len()));
+        // kartu kurang jelas di belakang
+        t.sort_by_key(|o| (self.kurang_jelas(&o.siapa), std::cmp::Reverse(o.foto.len())));
         out.extend(t);
         out
     }
@@ -145,7 +146,7 @@ impl Album {
                     let mut e: Vec<f32> = w.emb.iter().map(|v| v.to_f32()).collect();
                     let n = titik(&e, &e).sqrt().max(1e-9);
                     e.iter_mut().for_each(|v| *v /= n);
-                    jelas.push(w.skor >= KUALITAS_GABUNG && w.bbox[2] - w.bbox[0] >= MIN_LEBAR);
+                    jelas.push(cukup_jelas(w));
                     wajah.push((fi, kor, e));
                 }
             }
@@ -171,6 +172,11 @@ impl Album {
         hasil
     }
 
+    /// Kartu wajah yang tidak jelas (menyamping, buram, tertutup, kecil).
+    pub fn kurang_jelas(&self, s: &Siapa) -> bool {
+        matches!(s, Siapa::Kelompok(k) if self.hasil.kelompok[*k].campur)
+    }
+
     /// Nama-nama yang dikenal, urut abjad.
     pub fn semua_nama(&self) -> Vec<String> {
         let mut s: BTreeSet<String> = self.hasil.kelompok.iter().filter_map(|k| k.nama.clone()).collect();
@@ -181,13 +187,22 @@ impl Album {
 
     /// Isi nama kelompok dari wajah yang pernah diberi nama (dipanggil setelah memindai).
     pub fn kenali_semua(&mut self) {
-        for k in &mut self.hasil.kelompok {
+        for k in self.hasil.kelompok.iter_mut().filter(|k| !k.campur) {
             k.nama = kenali(&k.cent, &self.simpan.contoh);
         }
     }
 
     pub fn beri_nama_kelompok(&mut self, k: usize, nama: &str) {
         let Some(nama) = rapikan_nama(nama) else { return };
+        if self.hasil.kelompok[k].campur {
+            // wajah kurang jelas: namanya hanya untuk wajah di kartu ini, tidak dipakai menebak foto lain
+            for (fi, wi) in self.hasil.kelompok[k].anggota.clone() {
+                if !self.simpan.koreksi.contains_key(&kunci_wajah(&self.hasil.foto[fi].path, wi)) {
+                    self.koreksi(fi, wi, Some(&nama));
+                }
+            }
+            return;
+        }
         let kel = &mut self.hasil.kelompok[k];
         kel.nama = Some(nama.clone());
         if !kel.cent.is_empty() {
@@ -406,7 +421,7 @@ mod tes_urutan {
         let mut foto = vec![];
         for (i, a) in sudut.iter().enumerate() {
             let emb = [a.cos(), a.sin()].map(half::f16::from_f32).to_vec();
-            cache.insert(format!("{i}.jpg"), Rekaman { sig: (0, 0), gagal: false, wajah: vec![WajahSimpan { bbox, skor: 0.9, emb, benda: None }] });
+            cache.insert(format!("{i}.jpg"), Rekaman { sig: (0, 0), gagal: false, wajah: vec![WajahSimpan { bbox, skor: 0.9, emb, benda: None, mutu: None }] });
             foto.push(Foto { path: format!("{i}.jpg").into(), wajah: vec![WajahFoto { bbox, kel: Some(0), sembunyi: false, patung: false }] });
         }
         let kelompok = vec![Kelompok { cent: vec![1.0, 0.0], anggota: (0..5).map(|i| (i, 0)).collect(), nama: Some("Ibu".into()), campur: false }];
@@ -432,6 +447,12 @@ mod tes_urutan {
         assert!(o.len() == 1 && o[0].foto == vec![0]);
         a.beri_nama_kelompok(0, "Ibu");
         assert_eq!(a.orang(1)[0].foto, vec![0, 1]);
+        // kartu kurang jelas: namanya hanya untuk wajah di kartu itu, tidak jadi contoh untuk menebak
+        a.hasil.kelompok[1].campur = true;
+        a.beri_nama_kelompok(1, "Bapak");
+        a.kenali_semua();
+        assert!(a.simpan.contoh.get("Bapak").is_none() && a.nama_foto(2) == ["Bapak"] && a.nama_foto(3) == ["Bapak"]);
+        a.simpan.koreksi.clear();
         // patung di kartu yang bernama tidak ikut namanya, dan tidak jadi kartu sendiri
         a.hasil.foto[1].wajah[0].patung = true;
         assert!(a.orang(1).len() == 1 && a.orang(1)[0].foto == vec![0]);

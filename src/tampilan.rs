@@ -404,6 +404,8 @@ enum Halaman {
 enum Saring {
     Semua,
     Belum,
+    /// wajah menyamping, buram, tertutup: ditandai sendiri
+    Kabur,
     Sudah,
     /// foto yang belum ada namanya sama sekali
     TanpaNama,
@@ -799,6 +801,7 @@ impl App {
             self.saring = match s.as_str() {
                 "1" => Saring::Belum,
                 "3" => Saring::TanpaNama,
+                "4" => Saring::Kabur,
                 _ => Saring::Sudah,
             };
         }
@@ -983,21 +986,24 @@ impl App {
 
     fn halaman_orang(&mut self, ui: &mut Ui, r: Rect) {
         self.kepala(ui, r);
-        let (belum, sudah, tanpa) = {
-            let r = self.ringkas();
+        self.ringkas();
+        let (belum, kabur, sudah, tanpa) = {
+            let r = &self.ringkas.as_ref().unwrap().1;
             let b = r.orang.iter().filter(|o| matches!(o.siapa, Siapa::Kelompok(_))).count();
-            (b, r.orang.len() - b, r.tanpa_nama.len())
+            let k = r.orang.iter().filter(|o| self.album.kurang_jelas(&o.siapa)).count();
+            (b - k, k, r.orang.len() - b, r.tanpa_nama.len())
         };
         // pil saring
         let baris = Rect::from_min_size(pos2(r.left() + 40.0, r.top() + 90.0), vec2(r.width() - 80.0, 46.0));
-        // jendela sempit: tulisan pil dipendekkan supaya muat satu baris
-        let pendek = baris.width() < 780.0;
-        di(ui, baris, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
+        // jendela sempit: tulisan pil dipendekkan; kalau masih tidak muat, turun ke baris kedua
+        let pendek = baris.width() < 1000.0;
+        let bawah_pil = di(ui, baris, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(if pendek { 8.0 } else { 12.0 }, 8.0);
                 for (s, teks, n) in [
-                    (Saring::Semua, "Semua", belum + sudah),
+                    (Saring::Semua, "Semua", belum + kabur + sudah),
                     (Saring::Belum, if pendek { "Belum" } else { "Belum bernama" }, belum),
+                    (Saring::Kabur, "Kurang jelas", kabur),
                     (Saring::Sudah, if pendek { "Sudah" } else { "Sudah bernama" }, sudah),
                     (Saring::TanpaNama, if pendek { "Tanpa nama" } else { "Foto tanpa nama" }, tanpa),
                 ] {
@@ -1011,9 +1017,12 @@ impl App {
                 if resp.clicked() {
                     self.halaman = Halaman::Cari;
                 }
-            });
+            })
+            .response
+            .rect
+            .bottom()
         });
-        let mut atas = r.top() + 150.0;
+        let mut atas = bawah_pil + 14.0;
         let saring = self.saring;
         if saring == Saring::TanpaNama {
             ui.painter().text(pos2(r.left() + 40.0, atas + 8.0), Align2::LEFT_CENTER, "Ada orang terlewat? Buka fotonya, lalu klik Tambah nama.", huruf(14.0, 0), TEKS2);
@@ -1029,14 +1038,14 @@ impl App {
             }
             return;
         }
-        let tampil: Vec<usize> = self
-            .ringkas()
+        let tampil: Vec<usize> = self.ringkas.as_ref().unwrap().1
             .orang
             .iter()
             .enumerate()
             .filter(|(_, o)| match saring {
                 Saring::Semua => true,
-                Saring::Belum => matches!(o.siapa, Siapa::Kelompok(_)),
+                Saring::Belum => matches!(o.siapa, Siapa::Kelompok(_)) && !self.album.kurang_jelas(&o.siapa),
+                Saring::Kabur => self.album.kurang_jelas(&o.siapa),
                 Saring::Sudah => matches!(o.siapa, Siapa::Nama(_)),
                 Saring::TanpaNama => false,
             })
@@ -1112,8 +1121,8 @@ impl App {
         let (judul, ket) = match &siapa {
             Siapa::Nama(n) => (n.clone(), format!("ada di {} foto", ribuan(jumlah))),
             Siapa::Kelompok(k) => {
-                let ket = if self.album.hasil.kelompok[*k].cent.is_empty() {
-                    "wajah kurang jelas".to_string()
+                let ket = if self.album.hasil.kelompok[*k].campur {
+                    format!("kurang jelas · {} foto", ribuan(jumlah))
                 } else {
                     format!("ada di {} foto", ribuan(jumlah))
                 };

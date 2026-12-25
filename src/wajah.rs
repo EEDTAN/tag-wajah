@@ -198,6 +198,7 @@ pub struct Wajah {
     pub skor: f32,
     pub kps: [[f32; 2]; 5],
     pub emb: Vec<f32>, // sudah dinormalkan (panjang 1)
+    pub mutu: crate::data::Mutu,
 }
 
 pub const FILE_MODEL: [&str; 2] = ["det_10g.onnx", "w600k_r50.onnx"];
@@ -303,14 +304,19 @@ impl Mesin {
             }
         }
         let e1 = self.sidik(g, &biasa.iter().map(|x| x.1).collect::<Vec<_>>()).map_err(|e| e.to_string())?;
-        for ((i, _), e) in biasa.iter().zip(e1) {
+        for ((i, _), (e, m)) in biasa.iter().zip(e1) {
             hasil[*i].emb = e;
+            hasil[*i].mutu = m;
         }
         if let Some(p) = &besar_foto {
             let e2 = self.sidik(p, &dari_penuh.iter().map(|x| x.1).collect::<Vec<_>>()).map_err(|e| e.to_string())?;
-            for ((i, _), e) in dari_penuh.iter().zip(e2) {
+            for ((i, _), (e, m)) in dari_penuh.iter().zip(e2) {
                 hasil[*i].emb = e;
+                hasil[*i].mutu = m;
             }
+        }
+        for w in &mut hasil {
+            w.mutu.titik = w.kps;
         }
         Ok(hasil)
     }
@@ -371,7 +377,7 @@ impl Mesin {
                         (cy + titik[i * 10 + j * 2 + 1] * langkah as f32) / skala - tepi,
                     ];
                 }
-                calon.push(Wajah { bbox, skor: sk, kps, emb: vec![] });
+                calon.push(Wajah { bbox, skor: sk, kps, emb: vec![], mutu: Default::default() });
             }
         }
         Ok(calon)
@@ -379,7 +385,7 @@ impl Mesin {
 
     /// Sidik semua wajah, beberapa sekaligus dalam satu kali jalan (jauh lebih cepat di kartu grafis).
     /// Tiap wajah dibaca dua kali, asli dan dicerminkan, lalu dijumlah: sidiknya lebih stabil (cara uji insightface).
-    fn sidik(&mut self, g: &Gambar, kps: &[[[f32; 2]; 5]]) -> ort::Result<Vec<Vec<f32>>> {
+    fn sidik(&mut self, g: &Gambar, kps: &[[[f32; 2]; 5]]) -> ort::Result<Vec<(Vec<f32>, crate::data::Mutu)>> {
         if kps.is_empty() {
             return Ok(vec![]);
         }
@@ -389,8 +395,10 @@ impl Mesin {
         for bagian in kps.chunks(n / 2) {
             // jumlah tetap (sisanya nol): DirectML gagal kalau ukuran masukan berubah-ubah
             let mut data = vec![0f32; n * 3 * SISI];
+            let mut tajam = vec![];
             for (k, titik) in bagian.iter().enumerate() {
                 let wajah = ratakan(g, titik);
+                tajam.push(ketajaman(&wajah));
                 for cermin in [false, true] {
                     let d = &mut data[(2 * k + cermin as usize) * 3 * SISI..];
                     for y in 0..112 {
@@ -410,7 +418,7 @@ impl Mesin {
             hasil.extend((0..bagian.len()).map(|k| {
                 let e: Vec<f32> = (0..d).map(|j| emb[2 * k * d + j] + emb[(2 * k + 1) * d + j]).collect();
                 let m = e.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
-                e.iter().map(|v| v / m).collect::<Vec<f32>>()
+                (e.iter().map(|v| v / m).collect::<Vec<f32>>(), crate::data::Mutu { tajam: tajam[k], norma: m, ..Default::default() })
             }));
         }
         Ok(hasil)
@@ -433,6 +441,21 @@ fn nms(calon: Vec<Wajah>) -> Vec<Wajah> {
         }
     }
     simpan
+}
+
+/// Ragam Laplacian (warna abu-abu) dari wajah 112x112, hanya bagian tengah supaya latar tidak ikut.
+fn ketajaman(w: &[f32]) -> f32 {
+    let abu = |x: usize, y: usize| w[(y * 112 + x) * 3..][..3].iter().sum::<f32>() / 3.0;
+    let (mut n, mut j, mut j2) = (0f32, 0f32, 0f32);
+    for y in 30..100 {
+        for x in 26..86 {
+            let l = abu(x - 1, y) + abu(x + 1, y) + abu(x, y - 1) + abu(x, y + 1) - 4.0 * abu(x, y);
+            n += 1.0;
+            j += l;
+            j2 += l * l;
+        }
+    }
+    j2 / n - (j / n) * (j / n)
 }
 
 /// Wajah 112x112 yang diluruskan ke posisi standar ArcFace (5 titik: mata, hidung, mulut).
