@@ -14,7 +14,7 @@ pub fn folder_data() -> PathBuf {
     d
 }
 
-fn tulis_aman(file: &Path, isi: &[u8]) -> std::io::Result<()> {
+pub fn tulis_aman(file: &Path, isi: &[u8]) -> std::io::Result<()> {
     let tmp = file.with_extension("tmp");
     fs::write(&tmp, isi)?;
     fs::rename(tmp, file)

@@ -26,6 +26,8 @@ pub const AMBANG_KENAL: f32 = 0.55; // kemiripan minimum untuk mengisi nama otom
 pub enum Pesan {
     Unduh(u64, u64),
     Progres(usize, usize),
+    /// mengelompokkan wajah: (jumlah foto, bagian yang sudah selesai 0-1)
+    Kelompok(usize, f32),
     Selesai(Box<Hasil>, Cache),
     Gagal(String),
 }
@@ -76,7 +78,8 @@ pub fn daftar_foto(folder: &Path) -> Vec<PathBuf> {
     hasil
 }
 
-pub fn pindai(folder: &Path, mesin: &mut Mesin, kirim: &(dyn Fn(Pesan) + Sync), cache: &mut Cache) -> Result<Hasil, String> {
+/// `muat` menyiapkan mesin wajah; hanya dipanggil kalau ada foto yang perlu dibaca.
+pub fn pindai(folder: &Path, muat: &dyn Fn() -> Result<Mesin, String>, kirim: &(dyn Fn(Pesan) + Sync), cache: &mut Cache) -> Result<Hasil, String> {
     let daftar = daftar_foto(folder);
     let kunci = |p: &Path| p.to_string_lossy().to_string();
     let perlu: Vec<(PathBuf, (u64, i64))> = daftar
@@ -84,6 +87,10 @@ pub fn pindai(folder: &Path, mesin: &mut Mesin, kirim: &(dyn Fn(Pesan) + Sync), 
         .filter_map(|p| Some((p.clone(), crate::data::sig(p)?)))
         .filter(|(p, s)| cache.get(&kunci(p)).is_none_or(|c| c.sig != *s))
         .collect();
+    if perlu.is_empty() {
+        return Ok(kelompok_tersimpan(&crate::data::folder_data().join("kelompok.bin"), &daftar, cache, kirim));
+    }
+    let mut mesin = muat()?;
 
     // foto berikutnya dibaca (di semua inti prosesor) sambil foto sekarang diproses mesin wajah
     const POTONG: usize = 16;
@@ -128,23 +135,135 @@ pub fn pindai(folder: &Path, mesin: &mut Mesin, kirim: &(dyn Fn(Pesan) + Sync), 
         }
     }
     simpan_cache(cache).map_err(|e| format!("Cache tidak bisa disimpan: {e}"))?;
-    Ok(kelompokkan(&daftar, cache))
+    Ok(kelompok_tersimpan(&crate::data::folder_data().join("kelompok.bin"), &daftar, cache, kirim))
+}
+
+/// Naikkan kalau aturan di `kelompokkan` berubah, supaya hasil yang tersimpan dihitung ulang.
+const VERSI_KELOMPOK: u32 = 1;
+
+/// (sidik isi, [(cent, anggota, campur)])
+type Tersimpan = (u64, Vec<(Vec<f32>, Vec<(usize, usize)>, bool)>);
+
+/// Sidik dari semua yang menentukan hasil pengelompokan: daftar foto dan wajah-wajahnya.
+fn sidik_isi(daftar: &[PathBuf], cache: &Cache) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    VERSI_KELOMPOK.hash(&mut h);
+    for p in daftar {
+        p.hash(&mut h);
+        let wajah = cache.get(&p.to_string_lossy().to_string()).map(|c| c.wajah.as_slice()).unwrap_or_default();
+        wajah.len().hash(&mut h);
+        for w in wajah {
+            w.skor.to_bits().hash(&mut h);
+            w.bbox.map(f32::to_bits).hash(&mut h);
+            let e: Vec<u16> = w.emb.iter().map(|v| v.to_bits()).collect();
+            e.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Hasil pengelompokan yang tersimpan kalau foto dan wajahnya masih sama; kalau tidak, dihitung lalu disimpan.
+fn kelompok_tersimpan(file: &Path, daftar: &[PathBuf], cache: &Cache, kirim: &(dyn Fn(Pesan) + Sync)) -> Hasil {
+    kirim(Pesan::Kelompok(daftar.len(), 0.0));
+    let sidik = sidik_isi(daftar, cache);
+    let lama: Option<Tersimpan> = std::fs::read(file).ok().and_then(|b| bincode::deserialize(&b).ok());
+    if let Some(h) = lama.filter(|l| l.0 == sidik).and_then(|l| susun_hasil(daftar, cache, l.1)) {
+        return h;
+    }
+    let h = kelompokkan(daftar, cache, &|f| kirim(Pesan::Kelompok(daftar.len(), f)));
+    let isi: Tersimpan = (sidik, h.kelompok.iter().map(|k| (k.cent.clone(), k.anggota.clone(), k.campur)).collect());
+    if let Ok(b) = bincode::serialize(&isi) {
+        let _ = crate::data::tulis_aman(file, &b);
+    }
+    h
+}
+
+/// None kalau nomor di file tidak cocok dengan fotonya (file rusak).
+fn susun_hasil(daftar: &[PathBuf], cache: &Cache, isi: Vec<(Vec<f32>, Vec<(usize, usize)>, bool)>) -> Option<Hasil> {
+    let mut foto: Vec<Foto> = daftar
+        .iter()
+        .map(|p| Foto {
+            path: p.clone(),
+            wajah: cache.get(&p.to_string_lossy().to_string()).map(|c| c.wajah.iter().map(|w| WajahFoto { bbox: w.bbox, kel: None }).collect()).unwrap_or_default(),
+        })
+        .collect();
+    let mut kelompok = vec![];
+    for (k, (cent, anggota, campur)) in isi.into_iter().enumerate() {
+        for &(fi, wi) in &anggota {
+            foto.get_mut(fi)?.wajah.get_mut(wi)?.kel = Some(k);
+        }
+        kelompok.push(Kelompok { cent, anggota, nama: None, campur });
+    }
+    Some(Hasil { foto, kelompok })
+}
+
+/// Perkalian titik; dijumlah dalam 16 jalur supaya prosesor bisa menghitung beberapa angka sekaligus.
+#[inline(always)]
+fn titik_isi(a: &[f32], b: &[f32]) -> f32 {
+    let mut j = [0f32; 16];
+    let (ca, cb) = (a.chunks_exact(16), b.chunks_exact(16));
+    let sisa: f32 = ca.remainder().iter().zip(cb.remainder()).map(|(x, y)| x * y).sum();
+    for (x, y) in ca.zip(cb) {
+        for i in 0..16 {
+            j[i] += x[i] * y[i];
+        }
+    }
+    j.iter().sum::<f32>() + sisa
+}
+
+#[target_feature(enable = "avx2")]
+fn titik_avx2(a: &[f32], b: &[f32]) -> f32 {
+    titik_isi(a, b)
+}
+
+fn titik(a: &[f32], b: &[f32]) -> f32 {
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: dukungan AVX2 baru saja dicek
+        unsafe { titik_avx2(a, b) }
+    } else {
+        titik_isi(a, b)
+    }
+}
+
+fn norma(c: &[f32]) -> f32 {
+    titik(c, c).sqrt() + 1e-9
 }
 
 fn mirip(cent: &[f32], emb: &[f32]) -> f32 {
-    let norma = cent.iter().map(|v| v * v).sum::<f32>().sqrt() + 1e-9;
-    cent.iter().zip(emb).map(|(a, b)| a * b).sum::<f32>() / norma
+    titik(cent, emb) / norma(cent)
 }
+
+/// Nomor kelompok yang rata-ratanya paling mirip dengan `emb`, kalau kemiripannya >= `ambang`.
+fn terdekat(kelompok: &[(Vec<f32>, Vec<(usize, usize)>)], norma: &[f32], emb: &[f32], ambang: f32) -> Option<usize> {
+    use rayon::prelude::*;
+    kelompok
+        .par_iter()
+        .with_min_len(512)
+        .zip(norma)
+        .enumerate()
+        .map(|(i, ((c, _), n))| (i, titik(c, emb) / n))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .filter(|&(_, s)| s >= ambang)
+        .map(|(i, _)| i)
+}
+
+/// Perkiraan bagian waktu yang sudah lewat di akhir tiap tahap, untuk angka kemajuan.
+const BAGIAN: [f32; 4] = [0.25, 0.35, 0.95, 0.96];
 
 /// Wajah dari seluruh foto dikelompokkan: wajah masuk ke kelompok yang rata-ratanya paling mirip.
 /// Kelompok diurutkan dari yang wajahnya paling banyak.
-pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
+pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache, lapor: &(dyn Fn(f32) + Sync)) -> Hasil {
+    let mut norma_kel: Vec<f32> = vec![];
     let mut kelompok: Vec<(Vec<f32>, Vec<(usize, usize)>)> = vec![];
     let mut jangkar: Vec<Vec<Vec<f32>>> = vec![]; // wajah jelas per kelompok, untuk tahap penggabungan
     let mut kecil: Vec<(usize, usize, Vec<f32>)> = vec![]; // wajah kecil/kurang jelas, dikelompokkan di tahap 3
     let mut foto = vec![];
     for p in daftar {
         let fi = foto.len();
+        if fi % 100 == 0 {
+            lapor(BAGIAN[0] * fi as f32 / daftar.len() as f32);
+        }
         let mut wajah = vec![];
         if let Some(c) = cache.get(&p.to_string_lossy().to_string()) {
             for (wi, w) in c.wajah.iter().enumerate() {
@@ -154,26 +273,20 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
                     continue;
                 }
                 let emb: Vec<f32> = w.emb.iter().map(|v| v.to_f32()).collect();
-                let terbaik = kelompok
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (c, _))| !c.is_empty())
-                    .map(|(i, (c, _))| (i, mirip(c, &emb)))
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-                    .filter(|&(_, s)| s >= AMBANG)
-                    .map(|(i, _)| i);
-                let k = match terbaik {
+                let k = match terdekat(&kelompok, &norma_kel, &emb, AMBANG) {
                     Some(i) => {
                         let (cent, angg) = &mut kelompok[i];
                         let n = angg.len() as f32;
                         for (c, e) in cent.iter_mut().zip(&emb) {
                             *c = (*c * n + e) / (n + 1.0);
                         }
+                        norma_kel[i] = norma(cent);
                         i
                     }
                     None => {
                         kelompok.push((emb.clone(), vec![]));
                         jangkar.push(vec![]);
+                        norma_kel.push(norma(&emb));
                         kelompok.len() - 1
                     }
                 };
@@ -187,7 +300,7 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
         foto.push(Foto { path: p.clone(), wajah });
     }
     // tahap 2: gabungkan kelompok yang ternyata orang yang sama (misalnya wajah menoleh/gelap yang membuat kartu baru)
-    let induk = gabungkan(&mut kelompok, &mut jangkar, AMBANG_GABUNG);
+    let induk = gabungkan(&mut kelompok, &mut jangkar, AMBANG_GABUNG, &|f| lapor(BAGIAN[0] + (BAGIAN[1] - BAGIAN[0]) * f));
     for f in &mut foto {
         for w in &mut f.wajah {
             w.kel = w.kel.map(|k| induk[k]);
@@ -217,18 +330,19 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
         let tujuan: Vec<Option<usize>> = kecil
             .par_iter()
             .map(|(_, _, e)| {
-                let satu = [e.clone()];
                 kelompok
                     .iter()
                     .zip(&jangkar)
                     .enumerate()
                     .filter(|(i, _)| !campur[*i])
-                    .map(|(i, (_, j))| (i, kemiripan_kelompok(&satu, j)))
+                    .map(|(i, (_, j))| (i, kemiripan_kelompok(std::slice::from_ref(e), j)))
                     .max_by(|a, b| a.1.total_cmp(&b.1))
                     .filter(|&(_, s)| s >= AMBANG_KECIL)
                     .map(|(i, _)| i)
             })
             .collect();
+        lapor(BAGIAN[2]);
+        let mut norma_kecil: Vec<f32> = vec![];
         let mut kel_kecil: Vec<(Vec<f32>, Vec<(usize, usize)>)> = vec![];
         let mut jangkar_kecil: Vec<Vec<Vec<f32>>> = vec![];
         for ((fi, wi, e), t) in kecil.into_iter().zip(tujuan) {
@@ -237,16 +351,10 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
                 foto[fi].wajah[wi].kel = Some(k);
                 continue;
             }
-            let terbaik = kel_kecil
-                .iter()
-                .enumerate()
-                .map(|(i, (c, _))| (i, mirip(c, &e)))
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .filter(|&(_, s)| s >= AMBANG_KECIL)
-                .map(|(i, _)| i);
-            let k = terbaik.unwrap_or_else(|| {
+            let k = terdekat(&kel_kecil, &norma_kecil, &e, AMBANG_KECIL).unwrap_or_else(|| {
                 kel_kecil.push((vec![0.0; e.len()], vec![]));
                 jangkar_kecil.push(vec![]);
+                norma_kecil.push(0.0);
                 kel_kecil.len() - 1
             });
             let (cent, angg) = &mut kel_kecil[k];
@@ -254,10 +362,12 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
             for (c, v) in cent.iter_mut().zip(&e) {
                 *c = (*c * n + v) / (n + 1.0);
             }
+            norma_kecil[k] = norma(cent);
             angg.push((fi, wi));
             jangkar_kecil[k].push(e);
         }
-        gabungkan(&mut kel_kecil, &mut jangkar_kecil, AMBANG_KECIL);
+        lapor(BAGIAN[3]);
+        gabungkan(&mut kel_kecil, &mut jangkar_kecil, AMBANG_KECIL, &|f| lapor(BAGIAN[3] + (1.0 - BAGIAN[3]) * f));
         for (mut c, angg) in kel_kecil.into_iter().filter(|k| !k.1.is_empty()) {
             if angg.len() == 1 {
                 c.clear(); // satu wajah kecil saja: tetap "wajah kurang jelas", tidak dikenali otomatis
@@ -295,25 +405,39 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache) -> Hasil {
     Hasil { foto, kelompok }
 }
 
-/// Kemiripan dua kelompok: rata-rata 3 pasang wajah jelas yang paling mirip (lebih tahan wajah menoleh daripada rata-rata kelompok).
-fn kemiripan_kelompok(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
+/// Tiga kemiripan tertinggi antara wajah jelas dua kelompok, urut turun (f32::MIN = pasangannya kurang dari tiga).
+type Top3 = [f32; 3];
+
+fn sisip(top: &mut Top3, s: f32) {
+    if s > top[2] {
+        top[2] = s;
+        top.sort_by(|p, q| q.total_cmp(p));
+    }
+}
+
+fn top3(a: &[Vec<f32>], b: &[Vec<f32>]) -> Top3 {
     let mut top = [f32::MIN; 3];
     for x in a {
         for y in b {
-            let s: f32 = x.iter().zip(y).map(|(p, q)| p * q).sum();
-            if s > top[2] {
-                top[2] = s;
-                top.sort_by(|p, q| q.total_cmp(p));
-            }
+            sisip(&mut top, titik(x, y));
         }
     }
-    let n = (a.len() * b.len()).min(3);
+    top
+}
+
+/// Kemiripan dua kelompok: rata-rata 3 pasang wajah jelas yang paling mirip (lebih tahan wajah menoleh daripada rata-rata kelompok).
+fn rata_top(top: &Top3) -> f32 {
+    let n = top.iter().filter(|&&v| v > f32::MIN).count();
     if n == 0 { f32::MIN } else { top[..n].iter().sum::<f32>() / n as f32 }
+}
+
+fn kemiripan_kelompok(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
+    rata_top(&top3(a, b))
 }
 
 /// Gabungkan pasangan kelompok paling mirip berulang kali selama kemiripannya >= `ambang`.
 /// Kelompok yang digabung dikosongkan; hasilnya nomor kelompok baru untuk tiap nomor lama.
-fn gabungkan(kelompok: &mut [(Vec<f32>, Vec<(usize, usize)>)], jangkar: &mut [Vec<Vec<f32>>], ambang: f32) -> Vec<usize> {
+fn gabungkan(kelompok: &mut [(Vec<f32>, Vec<(usize, usize)>)], jangkar: &mut [Vec<Vec<f32>>], ambang: f32, lapor: &(dyn Fn(f32) + Sync)) -> Vec<usize> {
     use rayon::prelude::*;
     let n = kelompok.len();
     let mut induk: Vec<usize> = (0..n).collect();
@@ -323,18 +447,32 @@ fn gabungkan(kelompok: &mut [(Vec<f32>, Vec<(usize, usize)>)], jangkar: &mut [Ve
     };
     let mut pusat: Vec<Vec<f32>> = kelompok.iter().map(|k| rata(&k.0)).collect();
     // pasangan calon: pusatnya cukup dekat (saringan murah), lalu dihitung teliti
-    let skor_baris = |i: usize, pusat: &[Vec<f32>], jangkar: &[Vec<Vec<f32>>]| -> Vec<(usize, f32)> {
-        if jangkar[i].is_empty() {
-            return vec![];
+    let dekat = |i: usize, j: usize, pusat: &[Vec<f32>], jangkar: &[Vec<Vec<f32>>]| j != i && !jangkar[i].is_empty() && !jangkar[j].is_empty() && titik(&pusat[i], &pusat[j]) >= 0.25;
+    let sudah = std::sync::atomic::AtomicUsize::new(0);
+    let separuh: Vec<Vec<(usize, Top3)>> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let s = sudah.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if s % 64 == 0 {
+                lapor(s as f32 / n as f32);
+            }
+            // tiap pasangan cukup dihitung sekali
+            (i + 1..n).filter(|&j| dekat(i, j, &pusat, jangkar)).map(|j| (j, top3(&jangkar[i], &jangkar[j]))).collect()
+        })
+        .collect();
+    // top[i][j] = top[j][i]: diingat, supaya saat dua kelompok digabung pasangannya tidak dihitung dari awal
+    let mut top: Vec<HashMap<usize, Top3>> = vec![HashMap::new(); n];
+    let mut calon: Vec<Vec<(usize, f32)>> = vec![vec![]; n];
+    for (i, b) in separuh.into_iter().enumerate() {
+        for (j, t) in b {
+            top[i].insert(j, t);
+            top[j].insert(i, t);
+            let s = rata_top(&t);
+            if s >= ambang {
+                calon[i].push((j, s));
+            }
         }
-        (0..pusat.len())
-            .into_par_iter()
-            .filter(|&j| j != i && !jangkar[j].is_empty() && pusat[i].iter().zip(&pusat[j]).map(|(p, q)| p * q).sum::<f32>() >= 0.25)
-            .map(|j| (j, kemiripan_kelompok(&jangkar[i], &jangkar[j])))
-            .filter(|&(_, s)| s >= ambang)
-            .collect()
-    };
-    let mut calon: Vec<Vec<(usize, f32)>> = (0..n).into_par_iter().map(|i| skor_baris(i, &pusat, jangkar)).collect();
+    }
     loop {
         let terbaik = calon
             .iter()
@@ -351,9 +489,25 @@ fn gabungkan(kelompok: &mut [(Vec<f32>, Vec<(usize, usize)>)], jangkar: &mut [Ve
         }
         let aj = std::mem::take(&mut kelompok[j].1);
         kelompok[i].1.extend(aj);
+        pusat[i] = rata(&kelompok[i].0);
+        let (ti, tj) = (std::mem::take(&mut top[i]), std::mem::take(&mut top[j]));
+        let baris: Vec<(usize, Top3)> = (0..n)
+            .into_par_iter()
+            .filter(|&k| k != j && dekat(i, k, &pusat, jangkar))
+            .map(|k| {
+                let mut t = ti.get(&k).copied().unwrap_or_else(|| top3(&jangkar[i], &jangkar[k]));
+                for s in tj.get(&k).copied().unwrap_or_else(|| top3(&jangkar[j], &jangkar[k])) {
+                    sisip(&mut t, s);
+                }
+                (k, t)
+            })
+            .collect();
+        for &k in ti.keys().chain(tj.keys()) {
+            top[k].remove(&i);
+            top[k].remove(&j);
+        }
         let jj = std::mem::take(&mut jangkar[j]);
         jangkar[i].extend(jj);
-        pusat[i] = rata(&kelompok[i].0);
         for x in induk.iter_mut() {
             if *x == j {
                 *x = i;
@@ -363,7 +517,11 @@ fn gabungkan(kelompok: &mut [(Vec<f32>, Vec<(usize, usize)>)], jangkar: &mut [Ve
         for b in calon.iter_mut() {
             b.retain(|&(k, _)| k != j && k != i);
         }
-        calon[i] = skor_baris(i, &pusat, jangkar);
+        calon[i] = baris.iter().map(|(k, t)| (*k, rata_top(t))).filter(|&(_, s)| s >= ambang).collect();
+        for &(k, t) in &baris {
+            top[k].insert(i, t);
+        }
+        top[i] = baris.into_iter().collect();
     }
     induk
 }
@@ -429,7 +587,7 @@ mod tes {
         cache.insert("a.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![w(0, 0.0), w(3, 0.0)] });
         cache.insert("b.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![w(3, 0.1), kecil] });
         cache.insert("c.jpg".into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![w(3, 0.2)] });
-        let h = kelompokkan(&daftar, &cache);
+        let h = kelompokkan(&daftar, &cache, &|_| {});
         assert_eq!(h.foto.len(), 4);
         assert_eq!(h.kelompok.len(), 3);
         assert_eq!(h.kelompok[0].anggota, vec![(0, 1), (1, 0), (2, 0)]); // arah 3: 3 wajah
@@ -451,7 +609,7 @@ mod tes {
         // A dan B: orang sama (kemiripan ~0.65), C orang lain, D tanpa wajah jelas (tidak ikut digabung)
         let mut kel = vec![(v(0, 0.0), vec![(0, 0)]), (v(0, 1.1), vec![(1, 0), (2, 0)]), (v(5, 0.0), vec![(3, 0)]), (v(0, 0.0), vec![(4, 0)])];
         let mut jangkar = vec![vec![v(0, 0.0)], vec![v(0, 1.1), v(0, 1.2)], vec![v(5, 0.0)], vec![]];
-        let induk = gabungkan(&mut kel, &mut jangkar, AMBANG_GABUNG);
+        let induk = gabungkan(&mut kel, &mut jangkar, AMBANG_GABUNG, &|_| {});
         assert_eq!(induk, vec![0, 0, 2, 3]);
         assert_eq!(kel[0].1, vec![(0, 0), (1, 0), (2, 0)]);
         assert!(kel[1].1.is_empty());
@@ -480,5 +638,69 @@ mod tes_potong {
         // wajah lebih besar dari foto: potongan menciut ke sisi terpendek foto
         let h = potong(&g, &[10.0, 10.0, 90.0, 50.0], 8);
         assert_eq!((h.w, h.h), (8, 8));
+    }
+}
+
+#[cfg(test)]
+mod tes_tersimpan {
+    use super::*;
+
+    fn ringkas(h: &Hasil) -> String {
+        h.kelompok.iter().map(|k| format!("{:?} {} {}\n", k.anggota, k.campur, k.cent.len())).collect()
+    }
+
+    #[test]
+    fn kelompok_dipakai_ulang_selama_isinya_sama() {
+        let file = std::env::temp_dir().join(format!("tw-kelompok-{}.bin", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let wajah = |i: usize| WajahSimpan { bbox: [0.0, 0.0, 90.0, 90.0], skor: 0.9, emb: (0..32).map(|j| half::f16::from_f32((i == j) as u8 as f32)).collect() };
+        let mut cache = Cache::new();
+        for (nama, i) in [("a.jpg", 0), ("b.jpg", 1), ("c.jpg", 0)] {
+            cache.insert(nama.into(), Rekaman { sig: (1, 1), gagal: false, wajah: vec![wajah(i)] });
+        }
+        let daftar: Vec<PathBuf> = ["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec();
+        let hitung = |cache: &Cache, daftar: &[PathBuf]| {
+            let n = std::sync::atomic::AtomicUsize::new(0);
+            let h = kelompok_tersimpan(&file, daftar, cache, &|_| {
+                n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+            (h, n.into_inner() > 1) // laporan pertama selalu ada; lebih dari itu berarti dihitung
+        };
+        let (awal, dihitung) = hitung(&cache, &daftar);
+        assert!(dihitung && awal.kelompok.len() == 2);
+        // tag ditulis: ukuran/waktu file berubah, wajahnya sama
+        cache.get_mut("a.jpg").unwrap().sig = (2, 2);
+        let (lagi, dihitung) = hitung(&cache, &daftar);
+        assert!(!dihitung && ringkas(&awal) == ringkas(&lagi));
+        for (x, y) in awal.foto.iter().zip(&lagi.foto) {
+            assert_eq!((&x.path, x.wajah[0].kel), (&y.path, y.wajah[0].kel));
+        }
+        // foto berkurang, wajah berubah, atau file rusak: dihitung lagi
+        assert!(hitung(&cache, &daftar[..2]).1);
+        cache.get_mut("c.jpg").unwrap().wajah = vec![wajah(2)];
+        let (h, dihitung) = hitung(&cache, &daftar);
+        assert!(dihitung && h.kelompok.len() == 3);
+        std::fs::write(&file, b"rusak").unwrap();
+        assert!(hitung(&cache, &daftar).1);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// Ukur dengan data sungguhan: TW_DATA=<salinan data> TW_KELUAR=<hasil.txt>, `cargo test --release ukur -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn ukur() {
+        let folder = crate::data::Simpanan::muat().folder.unwrap();
+        let cache = crate::data::muat_cache();
+        let mut daftar: Vec<PathBuf> = cache.keys().map(PathBuf::from).filter(|p| p.starts_with(&folder)).collect();
+        daftar.sort();
+        let t = std::time::Instant::now();
+        let h = kelompokkan(&daftar, &cache, &|f| println!("{:.0}% {:?}", f * 100.0, t.elapsed()));
+        println!("U kelompokkan {:?} kartu={}", t.elapsed(), h.kelompok.len());
+        std::fs::write(std::env::var("TW_KELUAR").unwrap(), ringkas(&h)).unwrap();
+        for i in 0..2 {
+            let t = std::time::Instant::now();
+            let h = kelompok_tersimpan(&crate::data::folder_data().join("kelompok.bin"), &daftar, &cache, &|_| {});
+            println!("U tersimpan ke-{i} {:?} kartu={}", t.elapsed(), h.kelompok.len());
+        }
     }
 }

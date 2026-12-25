@@ -414,6 +414,8 @@ struct Proses {
     n: usize,
     total: usize,
     unduh: Option<(u64, u64)>,
+    /// sedang mengelompokkan wajah: bagian yang sudah selesai (0-1), `total` = jumlah foto
+    kelompok: Option<f32>,
 }
 
 /// Ringkasan yang dihitung ulang hanya saat data berubah.
@@ -561,7 +563,7 @@ impl App {
     fn mulai_pindai(&mut self, folder: PathBuf) {
         let (tx, rx) = channel();
         let mut cache = self.cache.take().unwrap_or_else(muat_cache);
-        self.proses = Some(Proses { judul: "Membuka album…".into(), n: 0, total: 0, unduh: None });
+        self.proses = Some(Proses { judul: "Membuka album…".into(), n: 0, total: 0, unduh: None, kelompok: None });
         self.rx_pindai = Some(rx);
         self.album.simpan.folder = Some(folder.clone());
         let ctx = self.ctx.clone();
@@ -570,14 +572,13 @@ impl App {
                 let _ = tx.send(m);
                 ctx.request_repaint();
             };
-            let hasil = (|| {
+            let muat = || {
                 if !crate::model::ada() {
                     crate::model::unduh(&|a, b| kirim(Pesan::Unduh(a, b)))?;
                 }
-                let mut mesin = crate::wajah::Mesin::muat(&crate::model::folder_model())?;
-                crate::pindai::pindai(&folder, &mut mesin, &kirim, &mut cache)
-            })();
-            match hasil {
+                crate::wajah::Mesin::muat(&crate::model::folder_model())
+            };
+            match crate::pindai::pindai(&folder, &muat, &kirim, &mut cache) {
                 Ok(h) => kirim(Pesan::Selesai(Box::new(h), cache)),
                 Err(e) => kirim(Pesan::Gagal(e)),
             }
@@ -606,6 +607,14 @@ impl App {
                         p.unduh = None;
                         p.n = n;
                         p.total = total;
+                    }
+                }
+                Pesan::Kelompok(total, f) => {
+                    if let Some(p) = &mut self.proses {
+                        p.judul = "Mengelompokkan wajah…".into();
+                        p.unduh = None;
+                        p.total = total;
+                        p.kelompok = Some(f);
                     }
                 }
                 Pesan::Selesai(h, cache) => {
@@ -638,7 +647,7 @@ impl App {
         }
         let (tx, rx) = channel();
         self.rx_tulis = Some(rx);
-        self.proses = Some(Proses { judul: "Menulis nama ke tag foto…".into(), n: 0, total: rencana.len(), unduh: None });
+        self.proses = Some(Proses { judul: "Menulis nama ke tag foto…".into(), n: 0, total: rencana.len(), unduh: None, kelompok: None });
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             crate::tag::siapkan_thread();
@@ -780,7 +789,7 @@ impl App {
             };
         }
         if let Some(n) = v("TW_PROSES").and_then(|s| s.parse().ok()) {
-            self.proses = Some(Proses { judul: "Membaca wajah di foto…".into(), n, total: 1292, unduh: None });
+            self.proses = Some(Proses { judul: "Membaca wajah di foto…".into(), n, total: 1292, unduh: None, kelompok: None });
         }
         if let Some(t) = v("TW_BENTUK") {
             self.album.simpan.kartu_tinggi = t == "tinggi";
@@ -1700,6 +1709,7 @@ impl App {
                     format!("Sekali saja, {} dari {} MB", a / 1_000_000, if b > 0 { (b / 1_000_000).to_string() } else { "?".into() }),
                     if b > 0 { a as f32 / b as f32 } else { 0.0 },
                 ),
+                None if pr.kelompok.is_some() => (format!("{} foto sudah dipindai", ribuan(pr.total)), pr.kelompok.unwrap()),
                 None if pr.total > 0 => (format!("{} dari {} foto", ribuan(pr.n), ribuan(pr.total)), pr.n as f32 / pr.total as f32),
                 None => ("Menyiapkan pengenal wajah".into(), -1.0),
             };
