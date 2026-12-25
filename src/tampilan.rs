@@ -529,6 +529,8 @@ pub struct App {
     pemuat: Pemuat,
     /// menghentikan thread yang melengkapi gambar kecil di latar belakang
     henti_gambar: Arc<AtomicBool>,
+    /// folder sudah dipilih sejak app dibuka; sebelum itu tidak ada foto yang dibaca
+    dipilih: bool,
     toast: Option<(String, f64)>,
     galat: Option<String>,
     versi: u64,
@@ -568,6 +570,7 @@ impl App {
             rx_tulis: None,
             pemuat,
             henti_gambar: Default::default(),
+            dipilih: false,
             toast: None,
             galat: None,
             versi: 0,
@@ -580,8 +583,8 @@ impl App {
         let mut app = App::kosong(cc.egui_ctx.clone(), Simpanan::muat());
         if let Ok(d) = std::env::var("TW_DEMO") {
             app.muat_demo(&PathBuf::from(d));
-        } else if let Some(f) = app.album.simpan.folder.clone().filter(|f| f.is_dir()) {
-            app.mulai_pindai(f);
+        } else if std::env::var_os("TW_LANJUT").is_some() {
+            app.lanjutkan(); // untuk uji: seperti menekan "Lanjutkan folder terakhir"
         }
         if app.demo.is_none()
             && let Ok(f) = std::env::var("TW_SHOT")
@@ -641,6 +644,7 @@ impl App {
         let mut cache = self.cache.take().unwrap_or_else(muat_cache);
         self.proses = Some(Proses { judul: "Membuka album…".into(), n: 0, total: 0, unduh: None, kelompok: None });
         self.rx_pindai = Some(rx);
+        self.dipilih = true;
         self.album.simpan.folder = Some(folder.clone());
         let contoh = self.album.simpan.contoh.clone();
         let ctx = self.ctx.clone();
@@ -660,6 +664,14 @@ impl App {
                 Err(e) => kirim(Pesan::Gagal(e)),
             }
         });
+    }
+
+    fn lanjutkan(&mut self) {
+        match self.album.simpan.folder.clone() {
+            Some(f) if f.is_dir() => self.mulai_pindai(f),
+            Some(f) => self.toast = Some((format!("Folder {} tidak ditemukan. Harddisknya sudah tersambung?", f.display()), self.ctx.input(|i| i.time))),
+            None => {}
+        }
     }
 
     fn pilih_folder(&mut self) {
@@ -877,6 +889,7 @@ impl App {
         }
         self.terapkan_hook();
         let v = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
+        self.dipilih = true;
         self.demo = Some(Demo { shot: v("TW_SHOT").map(PathBuf::from), frame: 0 });
         self.versi += 1;
     }
@@ -995,8 +1008,19 @@ impl App {
             y += 28.0;
         }
         y += 40.0;
-        let r = Rect::from_min_size(pos2(x, y), vec2(340.0, 72.0));
-        if tombol_pil(ui, r, "Pilih folder foto", Ikon::Panah, true, false).clicked() {
+        let mut r = Rect::from_min_size(pos2(x, y), vec2(340.0, 72.0));
+        let terakhir = self.album.simpan.folder.as_ref().map(|f| f.display().to_string());
+        if let Some(f) = &terakhir {
+            if tombol_pil(ui, r, "Lanjutkan folder terakhir", Ikon::Panah, true, false).clicked() {
+                self.lanjutkan();
+            }
+            let mut job = egui::text::LayoutJob::simple_singleline(f.clone(), huruf(15.0, 0), TEKS2);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(kiri.right() - x - 30.0);
+            p.galley(pos2(x + 8.0, y + 84.0), p.layout_job(job), TEKS2);
+            r = r.translate(vec2(356.0, 0.0)).with_max_x(x + 356.0 + 270.0);
+            y += 28.0;
+        }
+        if tombol_pil(ui, r, if terakhir.is_some() { "Pilih folder lain" } else { "Pilih folder foto" }, Ikon::Panah, true, false).clicked() {
             self.pilih_folder();
         }
         y += 112.0;
@@ -1911,8 +1935,7 @@ impl eframe::App for App {
             bayangan(&p, r, 40.0, 1.0);
             p.rect_filled(r, 40.0, KARTU);
         }
-        let ada_album = self.album.simpan.folder.is_some();
-        if !ada_album {
+        if !self.dipilih {
             self.beranda(ui, kiri, kanan);
         } else {
             match self.halaman.clone() {
