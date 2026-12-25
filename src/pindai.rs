@@ -20,7 +20,7 @@ const LEBAR_MIN: f32 = 30.0; // foto dibaca setengah ukuran, jadi 60 piksel asli
 const HADAP_MIN: f32 = 0.2; // 1 = lurus ke kamera, 0 = menyamping
 const TAJAM_MIN: f32 = 15.0; // di bawah ini buram
 const NORMA_MIN: f32 = 35.0; // di bawah ini mesin wajah sendiri ragu (tertutup, gelap, rusak)
-const AMBANG_KABUR: f32 = 0.65; // wajah kurang jelas hanya disatukan kalau sangat mirip (jepretan beruntun)
+const AMBANG_KABUR: f32 = 0.50; // wajah kurang jelas disatukan dengan sesamanya
 pub const AMBANG: f32 = 0.55; // kemiripan minimum untuk orang yang sama
 pub const AMBANG_GABUNG: f32 = 0.60; // tahap 2: kelompok digabung kalau 3 pasang wajah terbaiknya rata-rata semirip ini
 // Yang ditampilkan untuk diberi nama: subjek utama (wajah jelas terbesar) dan orang di dekatnya.
@@ -132,7 +132,7 @@ pub fn jelas(w: &WajahSimpan) -> bool {
 }
 
 /// Tandai wajah yang bukan subjek utama atau orang di dekatnya.
-fn sembunyikan(hasil: &mut Hasil, cache: &Cache) {
+pub fn sembunyikan(hasil: &mut Hasil, cache: &Cache) {
     for f in &mut hasil.foto {
         let Some(r) = cache.get(&f.path.to_string_lossy().to_string()) else { continue };
         let layak = |w: &WajahSimpan| jelas(w) && w.benda.is_none_or(|b| b < crate::patung::AMBANG_PATUNG);
@@ -257,7 +257,7 @@ fn baca_wajah(perlu: &[(PathBuf, (u64, i64))], mut mesin: Mesin, kirim: &(dyn Fn
 }
 
 /// Naikkan kalau aturan di `kelompokkan` berubah, supaya hasil yang tersimpan dihitung ulang.
-const VERSI_KELOMPOK: u32 = 2;
+const VERSI_KELOMPOK: u32 = 3;
 
 /// (sidik isi, [(cent, anggota, campur)])
 type Tersimpan = (u64, Vec<(Vec<f32>, Vec<(usize, usize)>, bool)>);
@@ -353,13 +353,15 @@ fn mirip(cent: &[f32], emb: &[f32]) -> f32 {
 }
 
 /// Nomor kelompok yang rata-ratanya paling mirip dengan `emb`, kalau kemiripannya >= `ambang`.
-fn terdekat(kelompok: &[(Vec<f32>, Vec<(usize, usize)>)], norma: &[f32], emb: &[f32], ambang: f32) -> Option<usize> {
+/// `bukan_foto`: lewati kelompok yang sudah punya wajah dari foto ini (dua wajah di satu foto pasti dua orang).
+fn terdekat(kelompok: &[(Vec<f32>, Vec<(usize, usize)>)], norma: &[f32], emb: &[f32], ambang: f32, bukan_foto: Option<usize>) -> Option<usize> {
     use rayon::prelude::*;
     kelompok
         .par_iter()
         .with_min_len(512)
         .zip(norma)
         .enumerate()
+        .filter(|(_, ((_, a), _))| bukan_foto.is_none_or(|f| a.last().is_none_or(|w| w.0 != f)))
         .map(|(i, ((c, _), n))| (i, titik(c, emb) / n))
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .filter(|&(_, s)| s >= ambang)
@@ -391,7 +393,7 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache, lapor: &(dyn Fn(f32) + Syn
                     continue;
                 }
                 let emb: Vec<f32> = w.emb.iter().map(|v| v.to_f32()).collect();
-                let k = match terdekat(&kelompok, &norma_kel, &emb, AMBANG) {
+                let k = match terdekat(&kelompok, &norma_kel, &emb, AMBANG, None) {
                     Some(i) => {
                         let (cent, angg) = &mut kelompok[i];
                         let n = angg.len() as f32;
@@ -436,13 +438,13 @@ pub fn kelompokkan(daftar: &[PathBuf], cache: &Cache, lapor: &(dyn Fn(f32) + Syn
             w.kel = w.kel.map(|k| pakai[k]);
         }
     }
-    // tahap 3: wajah yang tidak jelas tidak ditebak milik siapa. Jadi kartu sendiri, kecuali yang nyaris sama (jepretan beruntun).
+    // tahap 3: wajah yang tidak jelas hanya digabung dengan sesamanya; dicocokkan ke orang yang dikenal di `Album::cocokkan`.
     lapor(BAGIAN[2]);
     let mut campur = vec![false; kelompok.len()];
     let mut norma_kabur: Vec<f32> = vec![];
     let mut kel_kabur: Vec<(Vec<f32>, Vec<(usize, usize)>)> = vec![];
     for (fi, wi, e) in kabur {
-        let k = terdekat(&kel_kabur, &norma_kabur, &e, AMBANG_KABUR).unwrap_or_else(|| {
+        let k = terdekat(&kel_kabur, &norma_kabur, &e, AMBANG_KABUR, Some(fi)).unwrap_or_else(|| {
             kel_kabur.push((vec![0.0; e.len()], vec![]));
             norma_kabur.push(0.0);
             kel_kabur.len() - 1

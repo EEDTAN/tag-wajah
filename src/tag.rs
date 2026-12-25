@@ -48,8 +48,29 @@ pub fn baca(file: &Path) -> Result<Vec<String>, String> {
     ambil(&toko(file, false).map_err(|e| e.message())?).map_err(|e| e.message())
 }
 
-/// Ganti isi kolom Tags dengan `tag`.
+/// Ganti isi kolom Tags dengan `tag`. File hanya-baca dibuka kuncinya sebentar, lalu dikunci lagi.
 pub fn tulis(file: &Path, tag: &[String]) -> Result<(), String> {
+    let mut izin = std::fs::metadata(file).map_err(|e| e.to_string())?.permissions();
+    if !izin.readonly() {
+        return tulis_isi(file, tag);
+    }
+    #[allow(clippy::permissions_set_readonly_false)] // di Windows hanya menghapus atribut hanya-baca
+    izin.set_readonly(false);
+    std::fs::set_permissions(file, izin.clone()).map_err(|e| e.to_string())?;
+    let r = tulis_isi(file, tag);
+    izin.set_readonly(true);
+    let _ = std::fs::set_permissions(file, izin);
+    r
+}
+
+/// Isi filenya WebP walaupun namanya .jpg/.png; Windows tidak bisa memberinya tag.
+pub fn webp(file: &Path) -> bool {
+    use std::io::Read;
+    let mut b = [0u8; 12];
+    std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut b)).is_ok() && &b[8..] == b"WEBP"
+}
+
+fn tulis_isi(file: &Path, tag: &[String]) -> Result<(), String> {
     let t = toko(file, true).map_err(|e| e.message())?;
     let lebar: Vec<HSTRING> = tag.iter().map(HSTRING::from).collect();
     let ptr: Vec<PCWSTR> = lebar.iter().map(|h| PCWSTR(h.as_ptr())).collect();
@@ -99,6 +120,17 @@ mod tes {
         let tag = vec!["Mama".to_string(), "Bapak Ali".to_string()];
         tulis(&f, &tag).unwrap();
         assert_eq!(baca(&f).unwrap(), tag);
+        // hanya-baca: tetap tertulis, dan tetap hanya-baca sesudahnya
+        let kunci = |k: bool| {
+            let mut i = std::fs::metadata(&f).unwrap().permissions();
+            i.set_readonly(k);
+            std::fs::set_permissions(&f, i).unwrap();
+        };
+        kunci(true);
+        tulis(&f, &tag[..1]).unwrap();
+        assert_eq!(baca(&f).unwrap(), tag[..1]);
+        assert!(std::fs::metadata(&f).unwrap().permissions().readonly());
+        kunci(false);
         tulis(&f, &[]).unwrap();
         assert_eq!(baca(&f).unwrap(), Vec::<String>::new());
         std::fs::remove_dir_all(&dir).unwrap();

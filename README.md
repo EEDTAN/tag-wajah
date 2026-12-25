@@ -48,7 +48,9 @@ Kalau nanti kamu menambah foto baru ke folder yang sama dan memindai ulang, waja
 
 **Hanya subjek utama yang ditanyakan.** Kartu **Siapa ini?** dibuat untuk wajah jelas yang paling besar di foto dan orang di dekatnya. Orang latar yang jauh, wajah yang tidak jelas, patung, boneka, dan kartun dilewati. Orang yang sudah kamu beri nama tetap dikenali walaupun wajahnya kecil. Penyaring patung kadang keliru; kalau ada orang yang terlewat, pakai **Tambah nama** di bawah ini.
 
-**Wajah yang tidak jelas tidak ditebak.** Hanya wajah yang jelas dan menghadap kamera yang dikelompokkan dan dikenali otomatis. Wajah yang menyamping, buram, atau tertutup masker jadi kartu terpisah di saringan **Kurang jelas**, untuk kamu tandai sendiri. Nama yang diisi di kartu itu hanya berlaku untuk wajah di kartu tersebut.
+**Wajah menyamping atau buram tetap dicocokkan.** Kelompok dibentuk dari wajah yang jelas dulu. Wajah yang menyamping, buram, atau tertutup masker lalu dibandingkan dengan wajah-wajah tiap orang, dan masuk kalau cukup mirip. Yang mirip ke dua orang sekaligus tidak dipaksakan. Sisanya digabung dengan sesamanya di saringan **Kurang jelas** untuk kamu beri nama.
+
+**Nama yang sudah tertulis tidak berubah sendiri.** Setelah nama ditulis ke tag foto, hanya kamu yang bisa mengganti atau menghapusnya.
 
 **Gambar kecil disimpan di komputermu.** Foto dan wajah langsung muncul saat digulir, tanpa membaca foto aslinya lagi. Simpanannya ada di `%LOCALAPPDATA%\TagWajah\gambar`, sekitar 430 MB untuk 10.000 foto, dan boleh dihapus kapan saja.
 

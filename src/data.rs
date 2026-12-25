@@ -36,6 +36,8 @@ pub struct Simpanan {
     pub koreksi: HashMap<String, Option<String>>,
     /// nama yang terakhir ditulis aplikasi ke tag tiap foto (supaya bisa diganti tanpa menghapus tag lain)
     pub ditulis: HashMap<String, Vec<String>>,
+    /// nama wajah yang sudah tertulis ke tag: tidak berubah lagi walaupun cara menebaknya berubah
+    pub terkunci: HashMap<String, String>,
     /// nama yang ditambahkan sendiri ke foto (orang yang tidak terdeteksi sama sekali)
     pub manual: HashMap<String, Vec<String>>,
     /// tampilan kartu orang: persegi panjang ke bawah (bukan kotak)

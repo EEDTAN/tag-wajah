@@ -1,6 +1,6 @@
 //! Siapa ada di foto mana: gabungan hasil pindai, nama kelompok, dan koreksi pengguna. Tanpa tampilan, supaya mudah dites.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::data::{Cache, Simpanan, kunci_wajah};
@@ -39,6 +39,9 @@ impl Album {
     pub fn nama_wajah(&self, fi: usize, wi: usize) -> Option<String> {
         if let Some(k) = self.simpan.koreksi.get(&kunci_wajah(&self.hasil.foto[fi].path, wi)) {
             return k.clone();
+        }
+        if let Some(n) = self.simpan.terkunci.get(&kunci_wajah(&self.hasil.foto[fi].path, wi)) {
+            return Some(n.clone());
         }
         let w = &self.hasil.foto[fi].wajah[wi];
         w.kel.filter(|_| !w.patung).and_then(|k| self.hasil.kelompok[k].nama.clone())
@@ -192,10 +195,127 @@ impl Album {
         }
     }
 
+    /// Kunci nama wajah yang sudah tertulis ke tag fotonya. Koreksi pengguna tetap menang.
+    pub fn kunci_tertulis(&mut self) {
+        for fi in 0..self.hasil.foto.len() {
+            let path = &self.hasil.foto[fi].path;
+            let Some(tertulis) = self.simpan.ditulis.get(&path.to_string_lossy().to_string()) else { continue };
+            let baru: Vec<(String, String)> = (0..self.hasil.foto[fi].wajah.len())
+                .map(|wi| (kunci_wajah(path, wi), self.nama_wajah(fi, wi)))
+                .filter(|(k, _)| !self.simpan.koreksi.contains_key(k))
+                .filter_map(|(k, n)| n.filter(|n| tertulis.contains(n)).map(|n| (k, n)))
+                .collect();
+            self.simpan.terkunci.extend(baru);
+        }
+    }
+
+    /// Masukkan wajah kurang jelas (menyamping, buram, tertutup) ke orang yang paling mirip: dibandingkan dengan
+    /// wajah-wajah orang itu satu per satu, bukan dengan rata-ratanya. Yang mirip ke dua orang dibiarkan.
+    pub fn cocokkan(&mut self, cache: &Cache) {
+        use rayon::prelude::*;
+        // batas dari pengukuran di 9.827 foto: di bawah ini tebakan yang salah naik cepat
+        const MIRIP: f32 = 0.45;
+        const SELISIH: f32 = 0.10;
+        let sidik = |fi: usize, wi: usize| -> Option<Vec<f32>> {
+            let w = cache.get(&self.hasil.foto[fi].path.to_string_lossy().to_string())?.wajah.get(wi)?;
+            let mut e: Vec<f32> = w.emb.iter().map(|v| v.to_f32()).collect();
+            let n = titik(&e, &e).sqrt().max(1e-9);
+            e.iter_mut().for_each(|v| *v /= n);
+            Some(e)
+        };
+        // kartu kurang jelas yang wajahnya dulu diberi nama pengguna
+        let nama_kartu: Vec<(usize, String)> = (0..self.hasil.kelompok.len())
+            .filter(|&k| self.hasil.kelompok[k].campur && self.hasil.kelompok[k].nama.is_none())
+            .filter_map(|k| {
+                let a = &self.hasil.kelompok[k].anggota;
+                let mut n: HashMap<&String, usize> = HashMap::new();
+                a.iter().filter_map(|&(fi, wi)| self.simpan.koreksi.get(&kunci_wajah(&self.hasil.foto[fi].path, wi))?.as_ref()).for_each(|x| *n.entry(x).or_default() += 1);
+                n.into_iter().find(|(_, j)| j * 2 > a.len()).map(|(x, _)| (k, x.clone()))
+            })
+            .collect();
+        for (k, n) in nama_kartu {
+            self.hasil.kelompok[k].nama = Some(n);
+        }
+        // pembanding: wajah jelas dan wajah yang dinamai sendiri, per kartu tujuan
+        let mut kartu: HashMap<String, usize> = HashMap::new();
+        for (k, x) in self.hasil.kelompok.iter().enumerate() {
+            if let Some(n) = &x.nama {
+                kartu.entry(n.clone()).or_insert(k);
+            }
+        }
+        let mut orang: BTreeMap<usize, Vec<(usize, Vec<f32>)>> = BTreeMap::new();
+        let mut calon: Vec<(usize, usize, Vec<f32>)> = vec![];
+        let mut ada: HashSet<(usize, usize)> = HashSet::new(); // (foto, kartu tujuan)
+        for (fi, f) in self.hasil.foto.iter().enumerate() {
+            for (wi, w) in f.wajah.iter().enumerate() {
+                let (Some(k), Some(nama)) = (w.kel, Some(self.nama_wajah(fi, wi))) else { continue };
+                let kor = self.simpan.koreksi.get(&kunci_wajah(&f.path, wi));
+                let campur = self.hasil.kelompok[k].campur;
+                if w.patung || kor.is_some_and(|k| k.is_none()) {
+                    continue;
+                }
+                let tujuan = match &nama {
+                    Some(n) => kartu.get(n).copied(),
+                    None => (!campur).then_some(k),
+                };
+                if let Some(t) = tujuan {
+                    ada.insert((fi, t));
+                    // wajah kurang jelas hasil tebakan tidak dipakai menebak lagi, supaya salahnya tidak merambat
+                    if (!campur || kor.is_some())
+                        && cache.get(&f.path.to_string_lossy().to_string()).and_then(|r| r.wajah.get(wi)).is_some_and(|w| kor.is_some() || cukup_jelas(w))
+                        && let Some(e) = sidik(fi, wi)
+                    {
+                        orang.entry(t).or_default().push((fi, e));
+                    }
+                } else if nama.is_none()
+                    && !w.sembunyi
+                    && let Some(e) = sidik(fi, wi)
+                {
+                    calon.push((fi, wi, e));
+                }
+            }
+        }
+        let mut cocok: Vec<(f32, usize, usize, usize)> = calon
+            .par_iter()
+            .filter_map(|(fi, wi, e)| {
+                let mut nilai: Vec<(f32, usize)> = orang
+                    .iter()
+                    .map(|(&t, wajah)| {
+                        let mut top = [-1f32; 3]; // tiga wajah termirip, dari foto lain
+                        for (f, w) in wajah {
+                            let s = if f == fi { -1.0 } else { titik(w, e) };
+                            if s > top[2] {
+                                top[2] = s;
+                                top.sort_by(|a, b| b.total_cmp(a));
+                            }
+                        }
+                        (if wajah.len() >= 3 { top.iter().sum::<f32>() / 3.0 } else { top[0] - 0.05 }, t)
+                    })
+                    .collect();
+                nilai.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let (s, t) = *nilai.first()?;
+                // kartu tanpa nama bisa saja orang yang sama, jadi hanya yang bernama yang jadi saingan
+                let saingan = nilai[1..].iter().find(|(_, t)| self.hasil.kelompok[*t].nama.is_some()).map_or(-1.0, |x| x.0);
+                (s >= MIRIP && s - saingan >= SELISIH).then_some((s, *fi, *wi, t))
+            })
+            .collect();
+        cocok.sort_by(|a, b| b.0.total_cmp(&a.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+        for (_, fi, wi, t) in cocok {
+            // satu orang tidak bisa muncul dua kali di satu foto
+            if ada.insert((fi, t)) {
+                if let Some(k) = self.hasil.foto[fi].wajah[wi].kel.replace(t) {
+                    self.hasil.kelompok[k].anggota.retain(|&w| w != (fi, wi));
+                }
+                self.hasil.kelompok[t].anggota.push((fi, wi));
+            }
+        }
+    }
+
     pub fn beri_nama_kelompok(&mut self, k: usize, nama: &str) {
         let Some(nama) = rapikan_nama(nama) else { return };
         if self.hasil.kelompok[k].campur {
-            // wajah kurang jelas: namanya hanya untuk wajah di kartu ini, tidak dipakai menebak foto lain
+            // wajah kurang jelas: rata-ratanya kurang bisa dipercaya, jadi tidak masuk `contoh`; wajahnya dipakai `cocokkan`
+            self.hasil.kelompok[k].nama = Some(nama.clone());
             for (fi, wi) in self.hasil.kelompok[k].anggota.clone() {
                 if !self.simpan.koreksi.contains_key(&kunci_wajah(&self.hasil.foto[fi].path, wi)) {
                     self.koreksi(fi, wi, Some(&nama));
@@ -227,6 +347,10 @@ impl Album {
             if v.as_deref() == Some(lama) {
                 *v = baru.clone();
             }
+        }
+        self.simpan.terkunci.retain(|_, v| v != lama || baru.is_some());
+        for v in self.simpan.terkunci.values_mut().filter(|v| *v == lama) {
+            *v = baru.clone().unwrap_or_default();
         }
         for v in self.simpan.manual.values_mut() {
             if let Some(i) = v.iter().position(|n| n == lama) {
@@ -447,12 +571,13 @@ mod tes_urutan {
         assert!(o.len() == 1 && o[0].foto == vec![0]);
         a.beri_nama_kelompok(0, "Ibu");
         assert_eq!(a.orang(1)[0].foto, vec![0, 1]);
-        // kartu kurang jelas: namanya hanya untuk wajah di kartu itu, tidak jadi contoh untuk menebak
+        // kartu kurang jelas: rata-ratanya tidak jadi contoh
         a.hasil.kelompok[1].campur = true;
         a.beri_nama_kelompok(1, "Bapak");
         a.kenali_semua();
         assert!(a.simpan.contoh.get("Bapak").is_none() && a.nama_foto(2) == ["Bapak"] && a.nama_foto(3) == ["Bapak"]);
         a.simpan.koreksi.clear();
+        a.hasil.kelompok[1].nama = None;
         // patung di kartu yang bernama tidak ikut namanya, dan tidak jadi kartu sendiri
         a.hasil.foto[1].wajah[0].patung = true;
         assert!(a.orang(1).len() == 1 && a.orang(1)[0].foto == vec![0]);
@@ -490,5 +615,84 @@ mod tes_urutan {
         let besar = a.orang(1).into_iter().max_by_key(|o| o.foto.len()).unwrap();
         a.kemiripan_foto(&besar.siapa, &cache);
         println!("U terbesar={} foto, hitung {:?}", besar.foto.len(), t.elapsed());
+    }
+
+    /// Data sungguhan: berapa nama bertambah, dan apakah ada nama yang sudah tertulis yang hilang.
+    /// TW_DATA=<salinan data>, `cargo test --release ukur_cocok -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn ukur_cocok() {
+        let simpan = Simpanan::muat();
+        let cache = crate::data::muat_cache();
+        let folder = simpan.folder.clone().unwrap();
+        let mut daftar: Vec<PathBuf> = cache.keys().map(PathBuf::from).filter(|p| p.starts_with(&folder)).collect();
+        daftar.sort();
+        let mut hasil = crate::pindai::kelompokkan(&daftar, &cache, &|_| {});
+        crate::pindai::sembunyikan(&mut hasil, &cache);
+        let mut a = Album { hasil, simpan };
+        let lapor = |t: &str, a: &Album| {
+            let o = a.orang(1);
+            let kartu = |c| o.iter().filter(|o| matches!(o.siapa, Siapa::Kelompok(_)) && a.kurang_jelas(&o.siapa) == c).count();
+            let hilang: usize = a.rencana_tag().iter().map(|(_, n, d)| d.iter().filter(|d| !n.contains(d)).count()).sum();
+            let nama: usize = (0..a.hasil.foto.len()).map(|fi| a.nama_foto(fi).len()).sum();
+            println!("U {t}: foto bernama {} nama-foto {nama} kartu jelas {} kurang jelas {} terkunci {} | tertulis yang hilang {hilang}, belum tertulis {}", a.foto_bernama(), kartu(false), kartu(true), a.simpan.terkunci.len(), a.rencana_tag().len());
+        };
+        a.kenali_semua();
+        a.kunci_tertulis();
+        lapor("sebelum", &a);
+        let t = std::time::Instant::now();
+        a.cocokkan(&cache);
+        println!("U waktu {:?}", t.elapsed());
+        lapor("sesudah", &a);
+        for (_, n, d) in a.rencana_tag().iter().filter(|(_, n, d)| d.iter().any(|x| !n.contains(x))).take(12) {
+            println!("U hilang: tertulis {d:?} sekarang {n:?}");
+        }
+        let t = std::time::Instant::now();
+        a.cocokkan(&cache);
+        println!("U ulang {:?}", t.elapsed());
+    }
+
+    /// Wajah menyamping ikut orang yang mirip, tapi tidak kalau orang itu sudah ada di foto yang sama atau meragukan.
+    #[test]
+    fn cocokkan_wajah_kurang_jelas() {
+        use crate::data::{Mutu, Rekaman, WajahSimpan};
+        let mutu = |tajam| Some(Mutu { titik: [[30.0, 40.0], [70.0, 40.0], [50.0, 60.0], [35.0, 80.0], [65.0, 80.0]], tajam, norma: 40.0 });
+        let isi: Vec<Vec<([f32; 3], bool)>> = vec![
+            vec![([1.0, 0.0, 0.0], true)],                             // Ibu
+            vec![([1.0, 0.0, 0.0], true), ([0.8, 0.0, 0.6], false)],   // Ibu + wajah buram mirip Ibu: tidak boleh jadi Ibu juga
+            vec![([0.0, 1.0, 0.0], true)],                             // Bapak
+            vec![([0.7, 0.1, 0.7], false)],                            // buram mirip Ibu
+            vec![([0.7, 0.68, 0.2], false)],                           // mirip dua-duanya
+            vec![([0.8, 0.0, 0.6], false)],                            // mirip Ibu tapi sudah ditolak pengguna
+        ];
+        let mut cache = Cache::default();
+        let (mut foto, mut kelompok) = (vec![], vec![]);
+        for (i, w) in isi.iter().enumerate() {
+            let path = PathBuf::from(format!("{i}.jpg"));
+            let bbox = [0.0, 0.0, 100.0, 100.0];
+            let mut wajah = vec![];
+            for (wi, (e, jelas)) in w.iter().enumerate() {
+                kelompok.push(Kelompok { cent: e.to_vec(), anggota: vec![(i, wi)], nama: jelas.then(|| if e[0] > 0.5 { "Ibu".into() } else { "Bapak".into() }), campur: !jelas });
+                wajah.push(WajahFoto { bbox, kel: Some(kelompok.len() - 1), sembunyi: false, patung: false });
+            }
+            let simpan = w.iter().map(|(e, j)| WajahSimpan { bbox, skor: 0.9, emb: e.iter().map(|&v| half::f16::from_f32(v)).collect(), benda: None, mutu: mutu(if *j { 50.0 } else { 5.0 }) }).collect();
+            cache.insert(path.to_string_lossy().to_string(), Rekaman { sig: (0, 0), gagal: false, wajah: simpan });
+            foto.push(Foto { path, wajah });
+        }
+        let mut a = Album { hasil: Hasil { foto, kelompok }, simpan: Simpanan::default() };
+        a.koreksi(5, 0, None);
+        a.simpan.ditulis.insert("0.jpg".into(), vec!["Ibu".into()]);
+        a.kunci_tertulis();
+        a.cocokkan(&cache);
+        let n = |a: &Album, f, w| a.nama_wajah(f, w);
+        assert_eq!(n(&a, 3, 0).as_deref(), Some("Ibu"));
+        assert_eq!([n(&a, 1, 1), n(&a, 4, 0), n(&a, 5, 0)], [None, None, None]);
+        // yang sudah tertulis tetap, walaupun kelompoknya berubah; ganti nama dan koreksi pengguna tetap berlaku
+        a.hasil.kelompok[0].nama = Some("Bapak".into());
+        assert_eq!(n(&a, 0, 0).as_deref(), Some("Ibu"));
+        a.ganti_nama("Ibu", Some("Mama"));
+        assert_eq!(n(&a, 0, 0).as_deref(), Some("Mama"));
+        a.koreksi(0, 0, None);
+        assert_eq!(n(&a, 0, 0), None);
     }
 }

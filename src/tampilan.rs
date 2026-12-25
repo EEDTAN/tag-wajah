@@ -710,6 +710,8 @@ impl App {
                     self.henti_gambar = henti.clone();
                     std::thread::spawn(move || crate::gambar::lengkapi(&daftar, 2, &henti));
                     self.album.kenali_semua();
+                    self.album.kunci_tertulis();
+                    self.album.cocokkan(&cache);
                     self.cache = Some(cache);
                     self.pemuat.kosongkan();
                     self.isian.clear();
@@ -730,6 +732,14 @@ impl App {
         }
     }
 
+    /// Beri nama kartu, lalu langsung cari wajah kurang jelas yang mirip orang itu.
+    fn beri_nama_kartu(&mut self, k: usize, nama: &str) {
+        self.album.beri_nama_kelompok(k, nama);
+        if let Some(c) = &self.cache {
+            self.album.cocokkan(c);
+        }
+    }
+
     fn mulai_tulis(&mut self) {
         let rencana = self.album.rencana_tag();
         if rencana.is_empty() {
@@ -743,14 +753,31 @@ impl App {
         std::thread::spawn(move || {
             crate::tag::siapkan_thread();
             let mut hasil = vec![];
+            let tulis = |p: &PathBuf, nama: &[String], dulu: &[String]| {
+                crate::tag::baca(p).and_then(|lama| {
+                    let baru = crate::tag::gabung(&lama, dulu, nama);
+                    if baru != lama { crate::tag::tulis(p, &baru) } else { Ok(()) }
+                })
+            };
+            let mut ulang = vec![];
             for (i, (p, nama, dulu)) in rencana.into_iter().enumerate() {
-                let r = crate::tag::baca(&p).and_then(|lama| {
-                    let baru = crate::tag::gabung(&lama, &dulu, &nama);
-                    if baru != lama { crate::tag::tulis(&p, &baru) } else { Ok(()) }
-                });
+                let r = tulis(&p, &nama, &dulu);
+                if r.is_err() {
+                    ulang.push((hasil.len(), nama.clone(), dulu));
+                }
                 hasil.push((p, r.map(|_| nama)));
                 let _ = tx.send(HasilTulis::Progres(i + 1));
                 ctx.request_repaint();
+            }
+            // yang gagal dicoba sekali lagi: file yang tadi sedang dibuka program lain mungkin sudah bebas
+            for (i, nama, dulu) in ulang {
+                let (p, r) = &mut hasil[i];
+                let baru = tulis(p, &nama, &dulu);
+                *r = match baru {
+                    Ok(()) => Ok(nama),
+                    Err(_) if crate::tag::webp(p) => Err("isinya WebP, jenis foto ini tidak bisa diberi tag".into()),
+                    Err(e) => Err(e),
+                };
             }
             let _ = tx.send(HasilTulis::Selesai(hasil));
             ctx.request_repaint();
@@ -767,7 +794,7 @@ impl App {
                     }
                 }
                 HasilTulis::Selesai(h) => {
-                    let (mut ok, mut gagal) = (0, 0);
+                    let (mut ok, mut gagal) = (0, vec![]);
                     let mut cache = self.cache.take().unwrap_or_else(muat_cache);
                     for (p, r) in h {
                         let k = p.to_string_lossy().to_string();
@@ -784,7 +811,7 @@ impl App {
                                     c.sig = s;
                                 }
                             }
-                            Err(_) => gagal += 1,
+                            Err(e) => gagal.push(format!("{k}\r\n    {}\r\n", e.trim())),
                         }
                     }
                     let _ = simpan_cache(&cache);
@@ -792,8 +819,13 @@ impl App {
                     self.proses = None;
                     self.rx_tulis = None;
                     let mut t = format!("{} foto sudah diberi tag nama", ribuan(ok));
-                    if gagal > 0 {
-                        t += &format!(" · {} foto gagal (mungkin sedang dibuka atau hanya-baca)", ribuan(gagal));
+                    self.album.kunci_tertulis();
+                    if !gagal.is_empty() {
+                        t += &format!(" · {} foto gagal, daftarnya dibuka di Notepad", ribuan(gagal.len()));
+                        let f = crate::data::folder_data().join("foto-gagal-diberi-tag.txt");
+                        if std::fs::write(&f, format!("\u{feff}{}", gagal.join("\r\n"))).is_ok() {
+                            let _ = std::process::Command::new("notepad.exe").arg(f).spawn();
+                        }
                     }
                     self.toast = Some((t, self.ctx.input(|i| i.time)));
                     self.berubah();
@@ -1160,7 +1192,7 @@ impl App {
             let siapa = self.ringkas().orang[i].siapa.clone();
             match (a, siapa) {
                 (AksiKartu::Nama(n), Siapa::Kelompok(k)) => {
-                    self.album.beri_nama_kelompok(k, &n);
+                    self.beri_nama_kartu(k, &n);
                     self.isian.remove(&k);
                     self.daftar_nama = None;
                     self.berubah();
@@ -1359,7 +1391,7 @@ impl App {
         if simpan {
             let baru = self.isian_detail.clone();
             match &siapa {
-                Siapa::Kelompok(k) => self.album.beri_nama_kelompok(*k, &baru),
+                Siapa::Kelompok(k) => self.beri_nama_kartu(*k, &baru),
                 Siapa::Nama(n) => self.album.ganti_nama(n, Some(&baru)),
             }
             self.berubah();
